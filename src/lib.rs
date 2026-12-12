@@ -8,4 +8,5 @@ pub mod images;
 pub mod process;
 pub mod production;
 pub mod queue;
+pub mod security;
 pub mod service;

@@ -141,6 +141,10 @@ impl ContextRun<'_> {
         let gs = &self.cfg.gstack;
         if gs.enabled {
             for s in &gs.implementation_skills {
+                // The native cso gate runs against the final commit in publish().
+                if s == "cso" {
+                    continue;
+                }
                 let skill = self.skill(s)?;
                 if skill.is_empty() {
                     continue;

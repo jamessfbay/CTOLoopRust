@@ -176,7 +176,7 @@ fn event_replay_and_retry() {
             .query_row(
                 "SELECT count(*) FROM workflow_events WHERE processed_at IS NULL",
                 [],
-                |r| r.get::<_, usize>(0),
+                |r| r.get::<_, i64>(0),
             )
             .unwrap()
     };

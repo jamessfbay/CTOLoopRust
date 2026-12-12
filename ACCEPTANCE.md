@@ -30,4 +30,12 @@ The comparison used [CTOLoop at fb59ecc](https://github.com/jamessfbay/CTOLoop/c
 
 ## Boundaries
 
-The tests use temporary production directories and local test doubles for external services. They do not establish behavior with live issue delivery, model availability, a real PR merge, remote image downloads, systemd, Lean or production infrastructure. Long waits were tested by advancing stored deadlines. There was no multi-day soak test. The original Python suite and this suite have different coverage. The audit workflow and cso stage are excluded. No findings are reported for those features.
+The tests use temporary production directories and local test doubles for external services. They do not establish behavior with live issue delivery, model availability, a real PR merge, remote image downloads, systemd, Lean or production infrastructure. Long waits were tested by advancing stored deadlines. There was no multi-day soak test. The original Python suite and this suite have different coverage.
+
+## Local security checks
+
+The subsequent security update adds seven flow tests, bringing the native total to 144. They cover checks pinned to a commit, redacted evidence, scope handling, missing lockfiles, issue routing and publication gates. The publication tests use local Git remotes and a deterministic `cargo-audit` fixture.
+
+A separate run used `cargo-audit` 0.22.1 and RustSec snapshot `9af89d8`. The original lockfile matched [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) in bundled SQLite. After updating `libsqlite3-sys` from 0.30.1 to 0.39.1, the check matched zero known vulnerabilities across 136 locked packages. The [chrono maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) remains visible as a warning in the standard profile.
+
+The checks exercise known Rust advisories and selected credential rules. Coverage excludes the upstream Cloudflare and gstack agent audit workflows, discovery of new vulnerabilities and deployment testing.

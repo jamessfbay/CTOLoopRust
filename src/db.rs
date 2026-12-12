@@ -174,11 +174,16 @@ impl Db {
             "INSERT OR IGNORE INTO workflow_spend(run_id,started) VALUES(?,?)",
             params![id, t],
         )?;
-        let (calls, tokens, started, out): (u64, u64, f64, u64) = tx.query_row(
+        let (calls, tokens, started, out): (i64, i64, f64, i64) = tx.query_row(
             "SELECT calls,tokens,started,outstanding FROM workflow_spend WHERE run_id=?",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
+        let (calls, tokens, out) = (
+            u64::try_from(calls)?,
+            u64::try_from(tokens)?,
+            u64::try_from(out)?,
+        );
         if reserve && b.max_agent_calls_per_issue > 0 && calls >= b.max_agent_calls_per_issue {
             return Err(pause("agent call budget exhausted"));
         }
@@ -204,6 +209,7 @@ impl Db {
         Ok(remaining)
     }
     pub fn account(&self, id: i64, tokens: u64) -> Result<()> {
+        let tokens = i64::try_from(tokens).context("token count exceeds SQLite integer range")?;
         ensure!(
             self.conn()?.execute(
                 "UPDATE workflow_spend
@@ -218,7 +224,7 @@ impl Db {
     pub fn status(&self, key: &str) -> Result<V> {
         let c = self.conn()?;
         let mut s = c.prepare("SELECT * FROM durable_workflows WHERE id=?")?;
-        let names: Vec<_> = s.column_names().iter().map(|x| x.to_string()).collect();
+        let names: Vec<_> = s.column_names().map(str::to_owned).collect();
         let mut rows = s.query([key])?;
         let r = rows.next()?.context("unknown workflow")?;
         let mut v = json!({});

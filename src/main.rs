@@ -2,6 +2,7 @@ use anyhow::{ensure, Result};
 use clap::{Parser, Subcommand};
 use ctoloop_rust::{
     production,
+    security::Profile,
     service::{Service, STOP},
 };
 use std::{path::PathBuf, sync::atomic::Ordering};
@@ -77,15 +78,19 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Reserved compatibility entry. Unavailable in this build.
+    /// Check tracked credential paths and known Rust dependency advisories.
     SecurityAudit {
         #[arg(long)]
         repository: Option<String>,
         #[arg(long)]
-        profile: Option<String>,
+        profile: Option<Profile>,
+        /// Git commit or ref in the configured local checkout.
+        #[arg(long, default_value = "HEAD")]
+        revision: String,
         #[arg(long)]
         scope: Vec<String>,
-        #[arg(long)]
+        /// Legacy agent invocation limit. This command does not invoke an agent.
+        #[arg(long, hide = true)]
         budget: Option<u64>,
         #[arg(long)]
         issue: Option<i64>,
@@ -145,9 +150,6 @@ extern "C" fn stop(_: libc::c_int) {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
-    if matches!(args.command, Action::SecurityAudit { .. }) {
-        anyhow::bail!("security-audit unavailable. No audit was performed.")
-    }
     let s = Service::new(&args.config)?;
     if args.verbose {
         eprintln!(
@@ -249,7 +251,40 @@ fn main() -> Result<()> {
                 serde_json::json!({"accepted":s.db.notify(&id,&key,&event_type,&resource,serde_json::from_str(&payload_json)?)?})
             )
         }
-        Action::SecurityAudit { .. } => unreachable!(),
+        Action::SecurityAudit {
+            repository,
+            profile,
+            revision,
+            scope,
+            budget,
+            issue,
+            publish,
+            json,
+        } => {
+            ensure!(
+                budget.is_none(),
+                "remove --budget. Local checks do not invoke agents"
+            );
+            ensure!(!publish || issue.is_some(), "--publish requires --issue");
+            let context = s.context(s.cfg.repo(repository.as_deref())?);
+            let report = context.audit_revision(
+                &revision,
+                profile.unwrap_or(s.cfg.security_audit.default_profile),
+                &scope,
+            )?;
+            println!(
+                "{}",
+                if json {
+                    serde_json::to_string_pretty(&report)?
+                } else {
+                    report.text()
+                }
+            );
+            if publish {
+                context.publish_audit_summary(issue.unwrap(), &report)?;
+            }
+            ensure!(report.passed(), "security checks reported findings");
+        }
     }
     Ok(())
 }

@@ -400,12 +400,16 @@ impl Default for Gstack {
 pub struct Audit {
     pub enabled: bool,
     pub issue_label: String,
+    pub default_profile: crate::security::Profile,
+    pub advisory_db: Option<PathBuf>,
 }
 impl Default for Audit {
     fn default() -> Self {
         Self {
             enabled: false,
             issue_label: "security:audit".into(),
+            default_profile: Default::default(),
+            advisory_db: None,
         }
     }
 }
@@ -621,16 +625,29 @@ impl Config {
         c.scheduler.max_parallel_repositories = c.scheduler.max_parallel_repositories.max(1);
         absolute(&mut c.gstack.skill_root, root)?;
         absolute(&mut c.gstack.state_root, root)?;
-        for skills in [
-            &c.gstack.review_skills,
-            &c.gstack.ci_skills,
-            &c.gstack.implementation_skills,
+        if let Some(path) = &mut c.security_audit.advisory_db {
+            let mut resolved = path
+                .to_str()
+                .context("invalid advisory DB path")?
+                .to_owned();
+            ensure!(!resolved.is_empty(), "empty advisory DB path");
+            absolute(&mut resolved, root)?;
+            *path = PathBuf::from(resolved);
+        }
+        ensure!(
+            !c.security_audit.issue_label.trim().is_empty(),
+            "empty audit label"
+        );
+        for (skills, implementation) in [
+            (&c.gstack.review_skills, false),
+            (&c.gstack.ci_skills, false),
+            (&c.gstack.implementation_skills, true),
         ] {
             let mut known = HashSet::new();
             for skill in skills {
                 ensure!(
                     known.insert(skill)
-                        && matches!(
+                        && (matches!(
                             skill.as_str(),
                             "review"
                                 | "health"
@@ -640,7 +657,7 @@ impl Config {
                                 | "plan-eng-review"
                                 | "plan-design-review"
                                 | "plan-devex-review"
-                        ),
+                        ) || (implementation && skill == "cso")),
                     "unsupported or duplicate stage {skill}"
                 );
             }

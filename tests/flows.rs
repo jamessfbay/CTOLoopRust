@@ -55,7 +55,7 @@ impl Fixture {
         )
         .unwrap();
         fs::create_dir(f.at("bin")).unwrap();
-        for name in ["git", "gh", "codex", "check"] {
+        for name in ["git", "gh", "codex", "check", "cargo-audit"] {
             let dest = f.at("bin").join(name);
             fs::copy(Path::new("tests/fixtures").join(name), &dest).unwrap();
             fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).unwrap();
@@ -501,9 +501,166 @@ fn disabled_audit_stops_explicitly() {
     f.go();
     f.expect(JOB, "needs_input");
     assert!(f.read("model").is_empty());
-    let result = f.command().arg("security-audit").output().unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("unavailable"));
+    assert_eq!(
+        f.status(JOB)["last_error"],
+        "needs_input: security-audit issue routing is disabled"
+    );
+}
+fn commit_all(f: &Fixture, push: bool) {
+    git(&f.at("repo"), &["add", "-A"]).unwrap();
+    git(&f.at("repo"), &["commit", "-m", "security fixtures"]).unwrap();
+    if push {
+        git(&f.at("repo"), &["push", "origin", "main"]).unwrap();
+    }
+}
+
+#[test]
+fn audit_reads_selected_commit_and_redacts_key_material() {
+    let f = Fixture::new("", "");
+    f.write(
+        "repo/example.txt",
+        &format!(
+            "-----BEGIN {}-----\ndummy-block-content\n",
+            "OPENSSH PRIVATE KEY"
+        ),
+    );
+    f.write("repo/.env.local", "dummy-value");
+    f.write("repo/.env.example", "example");
+    commit_all(&f, false);
+    f.write("repo/example.txt", "clean working tree version");
+    let out = f
+        .command()
+        .args(["security-audit", "--profile", "quick", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let raw = String::from_utf8(out.stdout).unwrap();
+    assert!(!raw.contains("dummy-block-content") && !raw.contains("dummy-value"));
+    let report: V = serde_json::from_str(&raw).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    assert!(findings
+        .iter()
+        .any(|x| x["rule"] == "private-key-marker" && x["location"] == "example.txt"));
+    assert!(findings
+        .iter()
+        .any(|x| x["rule"] == "tracked-credential-path" && x["location"] == ".env.local"));
+    assert!(f
+        .run(&[
+            "security-audit",
+            "--profile",
+            "quick",
+            "--scope",
+            ".env.example"
+        ])
+        .contains("No findings"));
+    assert!(!f.at("log").exists());
+}
+
+#[test]
+fn audit_flags_a_rust_project_without_a_tracked_lockfile() {
+    let f = Fixture::new("", "");
+    f.write("repo/Cargo.toml", "[workspace]");
+    commit_all(&f, false);
+    let out = f
+        .command()
+        .args(["security-audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let report: V = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["findings"][0]["rule"], "missing-lockfile");
+}
+
+#[test]
+fn audit_rejects_an_unmatched_scope() {
+    let f = Fixture::new("", "");
+    let out = f
+        .command()
+        .args(["security-audit", "--scope", "src"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("scope does not match"));
+}
+
+#[test]
+fn audit_issue_records_report_without_coding_or_publication() {
+    let f = Fixture::new("[security_audit]\nenabled=true", "");
+    let mut issue: V = serde_json::from_str(&f.read("issue")).unwrap();
+    issue["labels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"security:audit"}));
+    f.write("issue", &issue.to_string());
+    f.go();
+    f.expect(JOB, "completed");
+    let report =
+        f.db.report(f.status(JOB)["payload"]["run_id"].as_i64().unwrap())
+            .unwrap();
+    assert_eq!(report["entries"][0]["phase"], "security-audit");
+    assert!(!f.read("log").contains("pr create"));
+    assert!(!f.read("log").contains("issue comment"));
+    assert!(f.read("model").is_empty());
+}
+
+const CSO: &str = "[gstack]\nenabled=true\nimplementation_skills=['cso']";
+
+#[test]
+fn cso_records_a_clean_report_and_permits_publication() {
+    let f = Fixture::new(CSO, "");
+    let job = f.publish();
+    let evidence =
+        f.db.report(job["payload"]["run_id"].as_i64().unwrap())
+            .unwrap();
+    let report = evidence["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["phase"] == "cso")
+        .unwrap();
+    assert_eq!(report["data"]["revision"], job["payload"]["commit_sha"]);
+    assert!(!f.read("model").contains("stage "));
+}
+
+#[test]
+fn cso_blocks_push_if_the_dependency_check_reports_an_advisory() {
+    let f = Fixture::new(&format!("{CSO}\n[security_audit]\nadvisory_db='repo'"), "");
+    f.write("repo/Cargo.lock", "version = 4");
+    commit_all(&f, true);
+    f.write("rustsec-finding", "");
+    f.go();
+    f.expect(JOB, "needs_input");
+    let job = f.status(JOB);
+    let report =
+        f.db.report(job["payload"]["run_id"].as_i64().unwrap())
+            .unwrap();
+    let cso = report["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["phase"] == "cso")
+        .unwrap();
+    assert_eq!(cso["data"]["findings"][0]["rule"], "rustsec-advisory");
+    assert!(!f.at("pr").exists());
+    assert!(git(&f.at("remote.git"), &["branch", "--list", "codex/*"])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn cso_pauses_when_the_dependency_report_is_unavailable() {
+    let f = Fixture::new(&format!("{CSO}\n[security_audit]\nadvisory_db='repo'"), "");
+    f.write("repo/Cargo.lock", "version = 4");
+    commit_all(&f, true);
+    f.write("rustsec-error", "");
+    f.go();
+    f.expect(JOB, "needs_input");
+    assert!(f.status(JOB)["last_error"]
+        .as_str()
+        .unwrap()
+        .contains("complete JSON report"));
+    assert!(!f.at("pr").exists());
 }
 macro_rules! stops{($($name:ident:$file:literal,$options:literal;)+)=>{$(#[test]fn $name(){let f=Fixture::new($options,"");f.write($file,"");f.go();f.expect(JOB,"needs_input");assert!(!f.at("pr").exists());assert!(f.read("log").contains("CTOLoop stopped"));})+}}
 stops! {

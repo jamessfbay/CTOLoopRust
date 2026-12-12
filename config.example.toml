@@ -75,6 +75,7 @@ fallback_to_codex = true
 review_skills = ["review"]
 ci_skills = ["investigate"]
 implementation_skills = ["review", "health"]
+# Append "cso" to run the native security checks before publishing a candidate.
 
 # Native, platform-independent engineering playbooks inspired by pstack. CTOLoop
 # remains the orchestrator: agents cannot commit, push, open PRs, merge, deploy,
@@ -151,10 +152,13 @@ record_accepted_solutions = true
 durable_update = false
 verify_after_update = false
 
-# Unsupported audit tasks are paused without executing code.
+# Enable ready Issue routing for local security checks.
 [security_audit]
 enabled = false
 issue_label = "security:audit"
+default_profile = "standard"
+# Optional path to an operator-maintained RustSec checkout.
+# advisory_db = "~/.cargo/advisory-db"
 
 [automation]
 agent_name = "CTOLoop"

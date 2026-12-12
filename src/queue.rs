@@ -81,7 +81,7 @@ impl Db {
             params![
                 t,
                 when(-(self.rt.stalled_after_seconds as i64)),
-                self.rt.max_recovery_attempts
+                i64::try_from(self.rt.max_recovery_attempts)?
             ],
         )?;
         tx.execute(

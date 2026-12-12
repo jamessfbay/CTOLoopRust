@@ -106,6 +106,22 @@ Start with a new state directory or stop the old worker and back up its SQLite d
 
 History, evidence and watcher events have been exercised across both implementations. Finish active deliveries and deployments on their original worker when possible. Different policy fingerprints or missing Git objects can pause an in-flight migration. Keep one writer implementation per installation.
 
-The Cloudflare `security-audit` workflow and gstack `cso` stage are unavailable in this build. The reserved audit command exits with an error and audit-labeled issues pause. No audit result is generated.
+## Local security checks
+
+```sh
+ctoloop security-audit --revision HEAD --profile standard --json
+```
+
+The command checks committed content. It reports credential file paths and private-key markers with filenames only. The `standard` profile also checks a tracked root `Cargo.lock` against published RustSec advisories. Install `cargo-audit` and maintain a local [RustSec advisory database](https://rustsec.org/) checkout for dependency checks. The command uses `security_audit.advisory_db` or defaults to `~/.cargo/advisory-db`. Reports identify the database snapshot. Refresh it separately on a trusted host.
+
+- `quick` checks credential paths and private-key markers.
+- `standard` adds the RustSec check. Known vulnerabilities fail the command and advisory warnings appear in the report.
+- `deep` also treats RustSec warnings as findings.
+- `--scope PATH` repeats for literal repository-relative paths. Include `Cargo.lock` explicitly to cover it in a scoped check. A whole-repository check with a root `Cargo.toml` reports a missing tracked lockfile as a finding.
+- `--issue NUMBER --publish` posts an aggregate summary. Detailed results stay in local output.
+
+Enable `security_audit.enabled` to route an authorized issue with both `agent:ready` and `security:audit` to the local checks. The worker checks the fetched base branch and saves the report to `ctoloop evidence --run-id RUN_ID`. Append `"cso"` to `gstack.implementation_skills` and enable gstack to apply the `standard` checks to each final commit before it is pushed. Findings or an incomplete dependency check pause publication.
+
+These Rust checks cover credential paths, private-key markers and known advisories for packages in a root Rust lockfile. Migration coverage excludes the upstream Cloudflare and gstack agent audit workflows. It also excludes other dependency ecosystems and source vulnerability analysis.
 
 [MIT license](LICENSE)

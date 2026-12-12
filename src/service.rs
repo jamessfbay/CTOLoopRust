@@ -6,6 +6,7 @@ use crate::{
     github::{label, number, stage, string},
     process::{clean, clip, git, hash, origin, run},
     queue::{Job, Outcome},
+    security::{self, Profile, Report},
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
@@ -85,13 +86,11 @@ impl ContextRun<'_> {
                 .chain(&g.review_skills)
                 .chain(&g.ci_skills)
             {
-                self.skill(s)?;
+                if s != "cso" {
+                    self.skill(s)?;
+                }
             }
         }
-        ensure!(
-            !self.cfg.security_audit.enabled,
-            "security-audit is unavailable in this build"
-        );
         if !r.production_path.is_empty() {
             ensure!(
                 Path::new(&r.production_path).is_dir(),
@@ -108,6 +107,16 @@ impl ContextRun<'_> {
                 (&g.pr_label, "1d76db"),
             ] {
                 r.gh(&["label", "create", l, "--color", col, "--force"])?;
+            }
+            if self.cfg.security_audit.enabled {
+                r.gh(&[
+                    "label",
+                    "create",
+                    &self.cfg.security_audit.issue_label,
+                    "--color",
+                    "5319e7",
+                    "--force",
+                ])?;
             }
         }
         Ok(())
@@ -241,7 +250,7 @@ impl ContextRun<'_> {
             return Err(pause("governance was disabled"));
         }
         if label(issue, &self.cfg.security_audit.issue_label) {
-            return Err(pause("security-audit is unavailable in this build"));
+            return self.audit_issue(data);
         }
         if self.job.is_some() && data["commit_sha"].is_string() {
             return self.publish(issue, branch, string(&data["commit_sha"]), data, false);
@@ -331,6 +340,27 @@ impl ContextRun<'_> {
         let a = &self.cfg.automation;
         origin(r.cwd(), r)?;
         self.fence()?;
+        if self.cfg.gstack.enabled
+            && self
+                .cfg
+                .gstack
+                .implementation_skills
+                .iter()
+                .any(|s| s == "cso")
+        {
+            let report = self
+                .audit_revision(sha, Profile::Standard, &[])
+                .map_err(pause)?;
+            self.fence()?;
+            self.db
+                .record(self.run_id, "", "cso", serde_json::to_value(&report)?)?;
+            if !report.passed() {
+                return Err(pause(format!(
+                    "cso blocked publication. See local evidence run {}",
+                    self.run_id
+                )));
+            }
+        }
         let mut existing = r.find(branch)?;
         if existing.is_none() {
             let remote = r.remote(r.cwd(), &["ls-remote", "--heads", "origin", branch])?;
@@ -423,6 +453,69 @@ impl ContextRun<'_> {
         self.decision("delivery", &url, "pr-open")?;
         let _ = r.comment(n, &format!("Validated pull request opened: {url}"));
         Ok(Outcome::Done("pr-created".into()))
+    }
+    pub fn audit_revision(
+        &self,
+        revision: &str,
+        profile: Profile,
+        scopes: &[String],
+    ) -> Result<Report> {
+        security::scan(
+            self.repo.cwd(),
+            revision,
+            &self.cfg.security_audit,
+            profile,
+            scopes,
+        )
+    }
+    pub fn publish_audit_summary(&self, issue: i64, report: &Report) -> Result<()> {
+        ensure!(issue > 0, "invalid issue number");
+        origin(self.repo.cwd(), self.repo)?;
+        self.authorize(&self.repo.issue(issue)?)?;
+        self.repo.comment(issue, &format!(
+            "Local security checks completed for `{}`. Profile `{:?}`, {} paths checked and {} findings. Dependency check {}. Details are available in the local report.",
+            report.revision, report.profile, report.paths_checked, report.findings.len(), report.dependencies
+        ))
+    }
+    fn audit_issue(&self, data: &V) -> Result<Outcome> {
+        let audit = &self.cfg.security_audit;
+        if !audit.enabled {
+            return Err(pause("security-audit issue routing is disabled"));
+        }
+        if data["commit_sha"].is_string() {
+            return Err(pause("issue route changed after delivery started"));
+        }
+        let r = self.repo;
+        origin(r.cwd(), r)?;
+        self.fence()?;
+        r.remote(r.cwd(), &["fetch", "origin", &r.base_branch])?;
+        let report = self
+            .audit_revision(
+                &format!("origin/{}", r.base_branch),
+                audit.default_profile,
+                &[],
+            )
+            .map_err(pause)?;
+        self.fence()?;
+        self.db.record(
+            self.run_id,
+            "",
+            "security-audit",
+            serde_json::to_value(&report)?,
+        )?;
+        let status = if report.passed() {
+            "audit-completed"
+        } else {
+            "audit-findings"
+        };
+        // Keep individual findings and paths in local evidence.
+        self.db.finish(self.run_id, status, &report.revision)?;
+        r.labels(
+            self.issue,
+            "",
+            &[&r.github.ready_label, &r.github.working_label],
+        )?;
+        Ok(Outcome::Done(status.into()))
     }
     fn pr_job(&self, job: &Job) -> Result<Outcome> {
         let n = job.data["pr_number"].as_i64().context("missing PR")?;
