@@ -1,0 +1,19 @@
+[Unit]
+Description=CTOLoopRust unattended issue worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ctoloop
+WorkingDirectory=/opt/ctoloop-rust
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/ctoloop-rust/target/release/ctoloop --config /opt/ctoloop-rust/config.toml watch
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+TimeoutStopSec=3600
+
+[Install]
+WantedBy=multi-user.target

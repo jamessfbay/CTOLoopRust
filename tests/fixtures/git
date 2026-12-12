@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+# Keep every fetch and push local. Simulate only the expected GitHub URL.
+if [[ "$*" == "remote get-url origin" ]]; then
+ echo https://github.com/org/repo.git
+else
+ exec "$REAL_GIT" "$@"
+fi

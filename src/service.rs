@@ -1,0 +1,673 @@
+use crate::{
+    agent::ContextRun,
+    config::{Config, Repo},
+    db::{pause, paused, when, Db},
+    delivery::{commit, criteria, deliver, snapshot, Worktree},
+    github::{label, number, stage, string},
+    process::{clean, clip, git, hash, origin, run},
+    queue::{Job, Outcome},
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::params;
+use serde_json::{json, Value as V};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+pub static STOP: AtomicBool = AtomicBool::new(false);
+pub struct Service {
+    pub cfg: Config,
+    pub db: Db,
+}
+pub fn branch(r: &Repo, n: i64, title: &str) -> String {
+    let s = title
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    format!(
+        "{}{n}-{}",
+        r.branch_prefix,
+        if s.is_empty() {
+            "fix".to_owned()
+        } else {
+            clip(&s, 40)
+        }
+    )
+}
+impl ContextRun<'_> {
+    pub fn doctor(&self, bootstrap: bool) -> Result<()> {
+        let r = self.repo;
+        origin(r.cwd(), r)?;
+        let who = r.gh(&["api", "user", "--jq", ".login"])?;
+        ensure!(
+            r.github.auth_user.is_empty() || r.github.auth_user.eq_ignore_ascii_case(&who),
+            "wrong GitHub account"
+        );
+        let help = run(
+            clean(&self.cfg.codex.executable, r.cwd(), r).args(["exec", "--help"]),
+            "",
+            60,
+        )?
+        .checked()?;
+        for flag in [
+            "--ephemeral",
+            "--output-schema",
+            "--output-last-message",
+            "--json",
+        ] {
+            ensure!(
+                help.contains(flag),
+                "Codex CLI lacks {flag}. Set codex.executable to a compatible installation."
+            );
+        }
+        run(
+            clean(&self.cfg.codex.executable, r.cwd(), r).args(["login", "status"]),
+            "",
+            60,
+        )?
+        .checked()?;
+        if self.cfg.workflow.blueprint.verify_lean {
+            run(clean("lean", r.cwd(), r).arg("--version"), "", 60)?.checked()?;
+        }
+        if self.cfg.gstack.enabled {
+            let g = &self.cfg.gstack;
+            for s in g
+                .implementation_skills
+                .iter()
+                .chain(&g.review_skills)
+                .chain(&g.ci_skills)
+            {
+                self.skill(s)?;
+            }
+        }
+        ensure!(
+            !self.cfg.security_audit.enabled,
+            "security-audit is unavailable in this build"
+        );
+        if !r.production_path.is_empty() {
+            ensure!(
+                Path::new(&r.production_path).is_dir(),
+                "production directory missing"
+            )
+        }
+        if bootstrap {
+            std::fs::create_dir_all(&r.worktree_root)?;
+            let g = &r.github;
+            for (l, col) in [
+                (&g.ready_label, "0e8a16"),
+                (&g.working_label, "fbca04"),
+                (&g.failed_label, "b60205"),
+                (&g.pr_label, "1d76db"),
+            ] {
+                r.gh(&["label", "create", l, "--color", col, "--force"])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn poll(&self, which: Option<i64>) -> Result<usize> {
+        let r = self.repo;
+        let g = &r.github;
+        self.poll_deployments()?;
+        let items = if let Some(n) = which {
+            vec![r.issue(n)?]
+        } else {
+            let v = r.query(&[
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--label",
+                &g.ready_label,
+                "--limit",
+                &g.max_issues_per_poll.max(1).to_string(),
+                "--json",
+                "number,title,body,url,author,labels",
+            ])?;
+            v.as_array().context("expected issue list")?.clone()
+        };
+        let mut count = 0;
+        for issue in items {
+            let n = issue["number"].as_i64().context("missing number")?;
+            if !label(&issue, &g.ready_label) || label(&issue, &g.working_label) {
+                ensure!(which.is_none(), "issue not ready or already claimed");
+                continue;
+            }
+            self.authorize(&issue)?;
+            if self.cfg.workflow.durable() {
+                if self.db.enqueue(
+                    &format!("issue:{}:{n}", r.repository),
+                    &r.repository,
+                    n,
+                    "issue-delivery",
+                    json!({"issue_number":n}),
+                    true,
+                )? {
+                    count += 1
+                }
+            } else {
+                Self { issue: n, ..*self }.issue_job()?;
+                count += 1
+            }
+        }
+        Ok(count)
+    }
+    fn authorize(&self, v: &V) -> Result<()> {
+        let allowed = &self.cfg.automation.allowed_issue_authors;
+        if !allowed.is_empty() && !allowed.iter().any(|a| v["author"]["login"] == *a) {
+            return Err(pause("unauthorized issue author"));
+        }
+        Ok(())
+    }
+    fn issue_job(&self) -> Result<Outcome> {
+        let r = self.repo;
+        let g = &r.github;
+        let n = self.issue;
+        let issue = r.issue(n)?;
+        self.authorize(&issue)?;
+        let data = self.job.map_or(&V::Null, |j| &j.data);
+        if self.run_id == 0
+            && (!label(&issue, &g.ready_label)
+                || label(&issue, &g.working_label)
+                || issue["state"] == "CLOSED")
+        {
+            return Err(pause("issue no longer ready"));
+        }
+        let name = data["branch"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| branch(r, n, string(&issue["title"])));
+        git(r.cwd(), &["check-ref-format", "--branch", &name])?;
+        let id = if self.run_id > 0 {
+            self.run_id
+        } else {
+            self.db.start(&r.repository, n, &name)?
+        };
+        let ctx = Self {
+            run_id: id,
+            ..*self
+        };
+        ctx.save("claimed", json!({"run_id":id,"branch":name}))?;
+        let result = ctx.process(&issue, &name, data);
+        if let Err(e) = &result {
+            ctx.fence()?;
+            let waiting = paused(e);
+            let retry = self.job.is_some()
+                && !waiting
+                && data["_execution_failures"].as_u64().unwrap_or(0) + 1
+                    < self.db.rt.max_execution_attempts;
+            if retry {
+                ctx.decision("retry", &e.to_string(), "pending")?
+            } else {
+                let status = if waiting { "needs_input" } else { "failed" };
+                let msg = clip(&e.to_string(), 1000);
+                ctx.db.finish(id, status, &msg)?;
+                ctx.decision("terminal", &msg, status)?;
+                let _ = r.labels(
+                    n,
+                    if waiting { "" } else { &g.failed_label },
+                    &[&g.working_label, &g.ready_label],
+                );
+                let _ = r.comment(
+                    n,
+                    &format!(
+                        "CTOLoop stopped ({status}). {} Resolve the issue and reapply {}.",
+                        if waiting {
+                            &msg
+                        } else {
+                            "See the local run history."
+                        },
+                        g.ready_label
+                    ),
+                );
+            }
+        }
+        result
+    }
+    fn process(&self, issue: &V, branch: &str, data: &V) -> Result<Outcome> {
+        let r = self.repo;
+        let n = self.issue;
+        let g = &r.github;
+        let a = &self.cfg.automation;
+        let w = &self.cfg.workflow;
+        if data["governed"] == true && !w.governed() {
+            return Err(pause("governance was disabled"));
+        }
+        if label(issue, &self.cfg.security_audit.issue_label) {
+            return Err(pause("security-audit is unavailable in this build"));
+        }
+        if self.job.is_some() && data["commit_sha"].is_string() {
+            return self.publish(issue, branch, string(&data["commit_sha"]), data, false);
+        }
+        self.fence()?;
+        if !label(issue, &g.working_label) {
+            let mut remove = vec![g.ready_label.as_str()];
+            if label(issue, &g.failed_label) {
+                remove.push(&g.failed_label);
+            }
+            r.labels(n, &g.working_label, &remove)?;
+            r.comment(
+                n,
+                &format!(
+                    "{} {} claimed this issue for read-only triage.",
+                    a.agent_icon, a.agent_name
+                ),
+            )?;
+        }
+        self.decision("claim", "Authorized issue event", "claimed")?;
+        let triage = if data["exit_criteria"].is_array() {
+            json!({"intent":"code_change","playbook":data["playbook"],"exit_criteria":data["exit_criteria"]})
+        } else {
+            self.ask(r.cwd(),"triage","Classify requests for changes as code_change with a playbook and observable criteria. For questions use conversation and answer in the user's language from repository evidence.",issue.clone())?
+        };
+        self.fence()?;
+        if triage["intent"] == "conversation" {
+            ensure!(!string(&triage["answer"]).trim().is_empty(), "empty answer");
+            r.comment(n, string(&triage["answer"]))?;
+            r.labels(n, "", &[&g.working_label])?;
+            self.db
+                .finish(self.run_id, "answered", string(&issue["url"]))?;
+            self.decision("route", "read-only conversation", "answered")?;
+            return Ok(Outcome::Done("answered".into()));
+        }
+        let criteria = criteria(&triage)?;
+        let plan = json!({"playbook":triage["playbook"],"exit_criteria":criteria,"governed":w.governed(),"delivery_phase":"planned"});
+        self.save("planned", plan.clone())?;
+        self.decision("route", string(&triage["playbook"]), "planned")?;
+        origin(r.cwd(), r)?;
+        if r.find(branch)?.is_some()
+            || !r
+                .remote(r.cwd(), &["ls-remote", "--heads", "origin", branch])?
+                .is_empty()
+        {
+            return Err(pause(
+                "branch or PR already exists without a matching checkpoint",
+            ));
+        }
+        r.remote(r.cwd(), &["fetch", "origin", &r.base_branch])?;
+        let work = Worktree::new(r, &format!("origin/{}", r.base_branch))?;
+        let head = git(&work.path, &["rev-parse", "HEAD"])?;
+        let tree = deliver(*self, issue, &triage, &work.path)?;
+        self.fence()?;
+        if snapshot(&work.path, &head)? != tree {
+            return Err(pause("candidate changed after acceptance"));
+        }
+        git(&work.path, &["diff", "--cached", "--check"])?;
+        commit(
+            r,
+            &work.path,
+            &["commit", "-m", &format!("fix: resolve issue #{n}")],
+        )?;
+        let sha = git(&work.path, &["rev-parse", "HEAD"])?;
+        if git(&work.path, &["rev-parse", "HEAD^{tree}"])? != tree
+            || git(&work.path, &["rev-parse", "HEAD^"])? != head
+        {
+            return Err(pause("unexpected commit contents"));
+        }
+        self.save(
+            "committed",
+            json!({"commit_sha":sha,"delivery_phase":"committed","accepted_tree":tree}),
+        )?;
+        self.publish(issue, branch, &sha, &plan, true)
+    }
+    fn publish(
+        &self,
+        issue: &V,
+        branch: &str,
+        sha: &str,
+        plan: &V,
+        fresh: bool,
+    ) -> Result<Outcome> {
+        let r = self.repo;
+        let g = &r.github;
+        let n = self.issue;
+        let a = &self.cfg.automation;
+        origin(r.cwd(), r)?;
+        self.fence()?;
+        let mut existing = r.find(branch)?;
+        if existing.is_none() {
+            let remote = r.remote(r.cwd(), &["ls-remote", "--heads", "origin", branch])?;
+            if remote.is_empty() {
+                if !fresh
+                    && plan["accepted_tree"].is_string()
+                    && git(r.cwd(), &["rev-parse", &format!("{sha}^{{tree}}")]).map_err(pause)?
+                        != plan["accepted_tree"]
+                {
+                    return Err(pause("local commit changed"));
+                }
+                self.fence()?;
+                r.remote(
+                    r.cwd(),
+                    &["push", "origin", &format!("{sha}:refs/heads/{branch}")],
+                )?;
+            } else if remote.split_whitespace().next() != Some(sha) {
+                return Err(pause("remote head differs from checkpoint"));
+            }
+            self.save("pushed", json!({"delivery_phase":"pushed"}))?;
+            existing = r.find(branch)?;
+        }
+        let url = if let Some(pr) = existing {
+            if pr["headRefOid"] != sha
+                || pr["baseRefName"] != r.base_branch
+                || pr["headRefName"] != branch
+            {
+                return Err(pause("PR differs from checkpoint"));
+            }
+            string(&pr["url"]).to_string()
+        } else {
+            self.fence()?;
+            let title = clip(
+                &format!("fix: resolve #{n} {}", string(&issue["title"])),
+                240,
+            );
+            let body = format!("Resolves #{n}\n\nValidated commit {sha}\n\nPlaybook: {}\n\nCriteria: {}\n\nLocal evidence run {}",string(&plan["playbook"]),plan["exit_criteria"],self.run_id);
+            let mut args = vec![
+                "pr",
+                "create",
+                "--head",
+                branch,
+                "--base",
+                &r.base_branch,
+                "--title",
+                &title,
+                "--body",
+                &body,
+            ];
+            if a.create_draft_pr {
+                args.push("--draft")
+            }
+            r.gh(&args)?
+                .lines()
+                .last()
+                .context("missing PR URL")?
+                .trim()
+                .into()
+        };
+        let pr = number(&url, &r.repository)?;
+        self.save(
+            "pr-created",
+            json!({"pr_url":url,"delivery_phase":"pr-created"}),
+        )?;
+        r.labels(n, &g.pr_label, &[&g.working_label])?;
+        if a.enable_auto_merge {
+            self.fence()?;
+            let method = format!("--{}", a.merge_method);
+            let mut args = vec![
+                "pr",
+                "merge",
+                &url,
+                "--auto",
+                &method,
+                "--match-head-commit",
+                sha,
+            ];
+            if a.delete_branch_after_merge {
+                args.push("--delete-branch")
+            }
+            if let Err(e) = r.gh(&args) {
+                self.decision("auto-merge", &e.to_string(), "failed")?;
+            }
+        }
+        self.fence()?;
+        self.db.finish(self.run_id, "pr-open", &url)?;
+        if self.cfg.workflow.durable() {
+            self.db.enqueue(&format!("pr:{}:{pr}",r.repository),&r.repository,n,"pr-lifecycle",json!({"pr_number":pr,"pr_url":url,"run_id":self.run_id,"head_sha":sha,"playbook":plan["playbook"],"exit_criteria":plan["exit_criteria"]}),false)?;
+        }
+        self.decision("delivery", &url, "pr-open")?;
+        let _ = r.comment(n, &format!("Validated pull request opened: {url}"));
+        Ok(Outcome::Done("pr-created".into()))
+    }
+    fn pr_job(&self, job: &Job) -> Result<Outcome> {
+        let n = job.data["pr_number"].as_i64().context("missing PR")?;
+        let url = string(&job.data["pr_url"]);
+        let v = self.repo.lifecycle(n)?;
+        self.fence()?;
+        match string(&v["state"]) {
+            "MERGED" => {
+                if self.cfg.workflow.production.durable_update {
+                    self.schedule_update(url)?;
+                }
+                Ok(Outcome::Done("completed".into()))
+            }
+            "CLOSED" => {
+                self.db.finish(self.run_id, "pr-closed", url)?;
+                Ok(Outcome::Stopped("closed".into()))
+            }
+            _ => {
+                let state = stage(&v, string(&job.data["head_sha"]));
+                self.decision("watcher", string(&v["head_sha"]), state)?;
+                Ok(Outcome::Watch(
+                    state.into(),
+                    format!("{}#{n}", self.repo.repository),
+                    v.to_string(),
+                ))
+            }
+        }
+    }
+}
+
+impl Service {
+    pub fn new(path: &Path) -> Result<Self> {
+        let cfg = Config::load(path)?;
+        let db = Db::open(
+            path.canonicalize()?.parent().context("missing root")?,
+            cfg.workflow.runtime.clone(),
+        )?;
+        Ok(Self { cfg, db })
+    }
+    pub fn context<'a>(&'a self, repo: &'a Repo) -> ContextRun<'a> {
+        ContextRun {
+            cfg: &self.cfg,
+            db: &self.db,
+            repo,
+            run_id: 0,
+            issue: 0,
+            job: None,
+        }
+    }
+    pub fn poll(&self, repo: Option<&str>, issue: Option<i64>) -> Result<usize> {
+        if repo.is_some() || issue.is_some() {
+            return self.context(self.cfg.repo(repo)?).poll(issue);
+        }
+        let mut total = 0;
+        let mut errors = vec![];
+        for repos in self
+            .cfg
+            .repositories
+            .chunks(self.cfg.scheduler.max_parallel_repositories as usize)
+        {
+            thread::scope(|s| {
+                let workers = repos
+                    .iter()
+                    .map(|r| s.spawn(move || self.context(r).poll(None)))
+                    .collect::<Vec<_>>();
+                for worker in workers {
+                    match worker.join() {
+                        Ok(Ok(n)) => total += n,
+                        Ok(Err(e)) => errors.push(e.to_string()),
+                        Err(_) => errors.push("worker panicked".into()),
+                    }
+                }
+            });
+        }
+        ensure!(errors.is_empty(), "{}", errors.join(", "));
+        Ok(total)
+    }
+    fn handle(&self, j: &Job) -> Result<Outcome> {
+        let r = self.cfg.repo(Some(&j.repo))?;
+        let ctx = ContextRun {
+            job: Some(j),
+            issue: j.issue,
+            run_id: j.data["run_id"].as_i64().unwrap_or_default(),
+            ..self.context(r)
+        };
+        match j.kind.as_str() {
+            "issue-delivery" => ctx.issue_job(),
+            "pr-lifecycle" => ctx.pr_job(j),
+            "production-update" => ctx.deploy(string(&j.data["pr_url"])),
+            _ => Err(pause("unknown workflow kind")),
+        }
+    }
+    pub fn tick(&self) -> Result<bool> {
+        let Some(j) = self.db.acquire()? else {
+            return Ok(false);
+        };
+        let result = thread::scope(|s| {
+            // Drop the sender on unwind before the scope joins the heartbeat.
+            let (stop, rx) = mpsc::channel();
+            let job = &j;
+            s.spawn(move || {
+                while rx.recv_timeout(Duration::from_secs(self.db.rt.heartbeat_seconds))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    if job.heartbeat().is_err() {
+                        break;
+                    }
+                }
+            });
+            let res = self.handle(&j);
+            let _ = stop.send(());
+            res
+        });
+        if let Err(e) = &result {
+            eprintln!("{}: {e:#}", j.key)
+        }
+        j.apply(result)?;
+        Ok(true)
+    }
+    pub fn observe(&self) -> Result<()> {
+        let c = self.db.conn()?;
+        let mut s = c.prepare(
+            "SELECT w.id, w.workflow_id, d.repository, w.resource_id, w.last_observation
+             FROM workflow_watches w JOIN durable_workflows d ON w.workflow_id=d.id
+             WHERE w.active=1 AND w.next_check_at<=? AND w.event_type='github-pr'
+             ORDER BY w.next_check_at LIMIT 50",
+        )?;
+        let rows = s
+            .query_map([crate::db::now()], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, key, repo, resource, last) in rows {
+            let next = when(self.db.rt.poll_fallback_seconds as i64);
+            if c.execute(
+                "UPDATE workflow_watches
+             SET next_check_at=?1, updated_at=?2
+             WHERE id=?3 AND active=1 AND next_check_at<=?2",
+                params![next, crate::db::now(), id],
+            )? == 0
+            {
+                continue;
+            }
+            let Some((_, n)) = resource.rsplit_once('#') else {
+                continue;
+            };
+            let v = match self.cfg.repo(Some(&repo))?.lifecycle(n.parse()?) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("watch {key}: {e}");
+                    continue;
+                }
+            };
+            if serde_json::from_str::<V>(&last).ok().as_ref() != Some(&v) {
+                self.db.notify(
+                    &key,
+                    &format!("poll-{id}-{}", hash(v.to_string())),
+                    "github-pr",
+                    &resource,
+                    v,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub fn retry(&self, key: &str) -> Result<()> {
+        ensure!(
+            self.cfg.workflow.production.durable_update,
+            "durable updates disabled"
+        );
+        let v = self.db.status(key)?;
+        ensure!(
+            v["kind"] == "production-update"
+                && matches!(string(&v["status"]), "failed" | "needs_input"),
+            "expected stopped production job"
+        );
+        self.cfg.repo(Some(string(&v["repository"])))?;
+        let mut data = v["payload"].clone();
+        data.as_object_mut()
+            .context("invalid checkpoint")?
+            .remove("_execution_failures");
+        ensure!(
+            self.db.enqueue(
+                key,
+                string(&v["repository"]),
+                v["issue_number"].as_i64().context("issue number missing")?,
+                "production-update",
+                data,
+                true
+            )?,
+            "already queued"
+        );
+        Ok(())
+    }
+    pub fn watch(&self) -> Result<()> {
+        fn wait(seconds: u64) {
+            for _ in 0..seconds {
+                if STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(1))
+            }
+        }
+        thread::scope(|s| {
+            if self.cfg.workflow.durable() {
+                s.spawn(|| {
+                    while !STOP.load(Ordering::Relaxed) {
+                        if let Err(e) = self.observe() {
+                            eprintln!("watcher: {e:#}")
+                        }
+                        wait(2)
+                    }
+                });
+                for _ in 0..self
+                    .cfg
+                    .scheduler
+                    .max_parallel_repositories
+                    .min(self.cfg.repositories.len() as u64)
+                    .max(1)
+                {
+                    s.spawn(|| {
+                        while !STOP.load(Ordering::Relaxed) {
+                            match self.tick() {
+                                Ok(true) => continue,
+                                Ok(false) => (),
+                                Err(e) => eprintln!("worker: {e:#}"),
+                            }
+                            wait(1)
+                        }
+                    });
+                }
+            }
+            while !STOP.load(Ordering::Relaxed) {
+                if let Err(e) = self.poll(None, None) {
+                    eprintln!("poll: {e:#}")
+                }
+                wait(self.cfg.scheduler.poll_seconds)
+            }
+        });
+        Ok(())
+    }
+}

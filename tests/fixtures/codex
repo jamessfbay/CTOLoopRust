@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -eu
+if [[ "$1" == login ]]; then exit 0; fi
+if [[ "$1 $2" == "exec --help" ]]; then
+  if [[ -e "$FIX/old-cli" ]]; then echo "--json"; else echo "--ephemeral --output-schema --output-last-message --json"; fi
+  exit 0
+fi
+schema=""
+out=""
+sandbox=""
+while [[ $# -gt 0 ]]; do
+ case "$1" in
+   --output-last-message) out="$2"; shift ;;
+   --sandbox) sandbox="$2"; shift ;;
+   --output-schema) schema="$2"; shift ;;
+ esac
+ shift
+done
+prompt="$(cat)"
+task="$(printf '%s' "$prompt" | head -1 | cut -d' ' -f3 | tr -d '.')"
+echo "$task $sandbox $PWD" >> "$FIX/model"
+if [[ -n "$out" ]]; then test -s "$schema"; fi
+case "$task" in
+ triage)
+   if [[ -f "$FIX/answer" ]]; then
+     echo '{"intent":"conversation","answer":"42","reason":"question","playbook":"maintenance","exit_criteria":[]}' > "$out"
+   else
+     echo '{"intent":"code_change","answer":"","reason":"work","playbook":"maintenance","exit_criteria":["Works"]}' > "$out"
+   fi ;;
+ blueprint)
+   echo '{"items":[{"id":"b","goal":"write b","depends_on":["a"],"owned_paths":["b"],"oracle":"tests"},{"id":"a","goal":"write a","depends_on":[],"owned_paths":["a"],"oracle":"tests"}]}' > "$out" ;;
+ implementation)
+   [[ "$sandbox" == workspace-write && -z "$out" && -z "${GH_TOKEN:-}" ]] || exit 10
+   if [[ -f "$FIX/protected" ]]; then echo bad > protected
+   elif [[ -f "$FIX/no-change" ]]; then :
+   elif [[ "$prompt" == *'write a'* && ! -e a ]]; then echo done > a
+   elif [[ "$prompt" == *'write b'* ]]; then
+     test -f a
+     if [[ -f "$FIX/b-fail" ]]; then exit 20; fi
+     echo done > b
+   elif [[ "$prompt" == *'alternative 2'* ]]; then echo 3 > score
+   elif [[ "$prompt" == *'alternative 1'* ]]; then echo 2 > score
+   else echo 1 > score
+   fi ;;
+ verify)
+   criterion=Works
+   if [[ "$prompt" == *'"criteria":["write a"]'* ]]; then criterion="write a"; fi
+   verdict=pass
+   if [[ -f "$FIX/input" ]]; then verdict=needs_input; fi
+   if [[ -f "$FIX/reject" ]]; then verdict=needs_changes; fi
+   printf '{"verdict":"%s","summary":"decision","criteria":[{"criterion":"%s","status":"satisfied","evidence":"tested"}],"findings":[]}\n' "$verdict" "$criterion" > "$out" ;;
+ choice) echo '{"selected":"C0","reason":"clean"}' > "$out" ;;
+ replan) echo '{"strategy":"different approach","evidence":"check exit"}' > "$out" ;;
+ stage)
+   test -d "$GSTACK_HOME"
+   echo '{"status":"completed","summary":"ok","findings":[],"tests":[],"changed_files":[]}' > "$out" ;;
+ review) echo '{"verdict":"approve","summary":"ok","findings":[]}' > "$out" ;;
+ diagnosis) echo '{"classification":"code_failure","summary":"failed test","root_causes":[],"evidence":[],"recommended_actions":[],"suspected_files":[]}' > "$out" ;;
+ *) exit 21 ;;
+esac
+if [[ ! -f "$FIX/no-usage" ]]; then echo '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":1}}'; fi

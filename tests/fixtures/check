@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+echo "$1" >> "$FIX/checks"
+case "$1" in
+ tests)
+ if [[ -f "$FIX/mutate" ]]; then echo bad > extra; fi
+ if [[ -f "$FIX/fail" ]]; then exit 7; fi
+ if [[ -f score ]]; then echo "SCORE: $(cat score)"; else echo "SCORE: 0"; fi ;;
+ build) test -f merged ;;
+ health) test ! -f "$FIX/unhealthy" ;;
+esac

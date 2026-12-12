@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$FIX/log"
+case "$1 $2" in
+  "api user") echo test-user ;;
+  "repo clone") mkdir -p "$4/.git";;
+  "auth login"|"label create"|"pr merge"|"pr comment"|"issue comment") ;;
+  "issue view") cat "$FIX/issue" ;;
+  "issue list") if [[ -e "$FIX/empty" ]]; then echo '[]'; else printf '[%s]\n' "$(cat "$FIX/issue")"; fi ;;
+  "issue edit") ;;
+  "pr list") if [[ -e "$FIX/pr" ]]; then cat "$FIX/pr"; else echo '[]'; fi ;;
+  "pr create")
+    if [[ -e "$FIX/hold" ]]; then
+      touch "$FIX/creating"
+      for ((i=0;i<200;i++)); do
+        [[ -e "$FIX/hold" ]] || break
+        sleep 0.1
+      done
+      exit 1
+    fi
+    if [[ -e "$FIX/create-fail" ]]; then exit 1; fi
+    sha="$(git --git-dir="$FIX/remote.git" rev-parse "refs/heads/$4")"
+    printf '[{"url":"https://github.com/org/repo/pull/8","number":8,"baseRefName":"main","headRefName":"%s","headRefOid":"%s","state":"OPEN"}]\n' "$4" "$sha" > "$FIX/pr"
+    echo https://github.com/org/repo/pull/8
+    if [[ -e "$FIX/crash-after-pr" ]]; then exit 1; fi ;;
+  "pr view") cat "$FIX/lifecycle" ;;
+  "pr diff") echo "+changed" ;;
+  "run list") echo '[{"databaseId":42,"conclusion":"failure"}]' ;;
+  "run view") if [[ "$4" == "--log-failed" ]]; then echo "test failed"; else echo '{"databaseId":42}'; fi ;;
+  *) echo "Unexpected gh call $*" >&2; exit 3 ;;
+esac

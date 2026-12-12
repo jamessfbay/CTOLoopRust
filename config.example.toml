@@ -1,0 +1,202 @@
+[github]
+ready_label = "agent:ready"
+working_label = "agent:working"
+pr_label = "agent:pr-open"
+failed_label = "agent:failed"
+max_issues_per_poll = 1
+gh_executable = "gh"
+# Keep validation local and watch PR state and reviews only.
+observe_checks = false
+
+[scheduler]
+poll_seconds = 60
+max_parallel_repositories = 2
+
+[[repositories]]
+repository = "your-org/your-repo"
+path = "state/repositories/your-org/your-repo"
+base_branch = "main"
+branch_prefix = "codex/issue-"
+worktree_root = "/tmp/your-repo-ctoloop"
+# Optional: after a PR is merged, fast-forward this checkout from origin/main.
+# production_path = "/srv/your-repo"
+# Optional: use a separate Git checkout and copy only tracked files to production_path.
+# production_checkout_path = "/srv/your-repo-checkout"
+git_user_name = "CTOLoop"
+git_user_email = "ctoloop@example.com"
+# Optional governed delivery settings. Freeze the actual validator sources.
+# frozen_paths = ["scripts/acceptance.sh", "tests/acceptance"]
+# score_command = "benchmark"  # a validation name that emits one SCORE line
+# minimize_score = false
+
+# Optional commands run in production_path after the merged revision is copied.
+# They run in order and are skipped when no entries are configured. Use argv
+# arrays rather than shell strings, and keep commands idempotent because a
+# failed deployment is retried on the next polling cycle.
+# [[repositories.production_commands]]
+# name = "build-frontend"
+# argv = ["npm", "run", "build"]
+# timeout_seconds = 1800
+#
+# [[repositories.production_commands]]
+# name = "restart-service"
+# argv = ["systemctl", "--user", "restart", "my-app.service"]
+# timeout_seconds = 120
+
+# Required per production target when verify_after_update is enabled.
+# [[repositories.health_checks]]
+# name = "health"
+# argv = ["curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
+# timeout_seconds = 30
+
+[repositories.github]
+# Use a stored gh account without changing the globally active account.
+# auth_user = "your-github-user"
+# Keep this repository's credentials isolated from every other repository.
+# auth_config_dir = "state/github-auth/your-repo"
+# Alternatively, load a token from the named environment variable.
+# token_env = "YOUR_REPO_GITHUB_TOKEN"
+
+[codex]
+executable = "codex"
+model = "gpt-6.3-astra"
+timeout_seconds = 3600
+sandbox = "workspace-write"
+approval_policy = "never"
+
+# Optional gstack workflow layer. CTOLoop remains responsible for worktrees,
+# protected paths, validation, commits, pushes, pull requests, and deployment.
+# Install gstack for Codex first, then enable this section.
+[gstack]
+enabled = false
+skill_root = "~/.codex/skills"
+state_root = "state/gstack"
+fallback_to_codex = true
+review_skills = ["review"]
+ci_skills = ["investigate"]
+implementation_skills = ["review", "health"]
+
+# Native, platform-independent engineering playbooks inspired by pstack. CTOLoop
+# remains the orchestrator: agents cannot commit, push, open PRs, merge, deploy,
+# or publish. When enabled, Issue triage selects a bounded playbook and exit
+# criteria, each iteration is recorded, and a separate read-only Codex run must
+# verify the final diff before CTOLoop may create a PR.
+[workflow]
+enabled = true
+independent_verifier = true
+decision_log = true
+max_iterations = 2
+# Optional role-specific model overrides. Empty uses [codex].model.
+implementation_model = ""
+verifier_model = ""
+
+[workflow.runtime]
+enabled = true
+heartbeat_seconds = 300
+lease_seconds = 900
+stalled_after_seconds = 7200
+max_recovery_attempts = 3
+max_execution_attempts = 6
+retry_backoff_seconds = 120
+poll_fallback_seconds = 600
+max_wait_hours = 72
+
+# Optional governed delivery. Enable workflow above and set max_iterations
+# to at least 3 for a third-round replan or competition after two failures.
+[workflow.oracle]
+enabled = true
+freeze_before_execution = true
+require_receipt = true
+rerun_before_acceptance = true
+
+[workflow.blueprint]
+enabled = false
+auto_decompose = true
+max_items = 20
+max_depth = 3
+enforce_owned_paths = true
+verify_lean = false
+
+[workflow.strategy]
+default = "single"
+auto_select = true
+allow_parallel = false
+max_workers = 3
+
+[workflow.compete]
+enabled = false
+trigger_after_failures = 2
+max_candidates = 3
+blind_review = true
+
+[workflow.looper]
+enabled = false
+replan_after_stalls = 2
+pause_after_stalls = 3
+require_new_evidence = true
+prevent_repeated_strategy = true
+
+[workflow.budget]
+# Zero disables that limit. Token accounting serializes candidates.
+max_agent_calls_per_issue = 0  # example 30
+max_tokens_per_issue = 0       # example 500000
+max_runtime_minutes = 0        # example 180
+
+[workflow.knowledge]
+enabled = false
+record_failures = true
+record_accepted_solutions = true
+
+[workflow.production]
+durable_update = false
+verify_after_update = false
+
+# Unsupported audit tasks are paused without executing code.
+[security_audit]
+enabled = false
+issue_label = "security:audit"
+
+[automation]
+agent_name = "CTOLoop"
+agent_icon = "🤖"
+create_draft_pr = false
+enable_auto_merge = false
+merge_method = "squash"
+delete_branch_after_merge = true
+allowed_issue_authors = []
+max_issue_images = 4
+max_issue_image_bytes = 15000000
+protected_paths = [
+  ".github/workflows/*",
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "exportApiEnv.sh",
+  "exportFrontendEnv.sh",
+  "contracts/export_env.sh",
+]
+
+# Commands are argv arrays: no shell expansion is performed.
+[[repositories.validation]]
+name = "tests"
+argv = ["cargo", "test", "--locked"]
+timeout_seconds = 1200
+
+# Add another repository by repeating this block. Every repository must have a
+# unique local checkout and worktree_root. Validation commands belong to the
+# [[repositories]] entry immediately above them.
+#
+# [[repositories]]
+# repository = "your-org/another-repo"
+# path = "state/repositories/your-org/another-repo"
+# base_branch = "main"
+# branch_prefix = "codex/issue-"
+# worktree_root = "/tmp/another-repo-ctoloop"
+# git_user_name = "CTOLoop"
+# git_user_email = "ctoloop@example.com"
+#
+# [[repositories.validation]]
+# name = "tests"
+# argv = ["cargo", "test", "--locked"]
+# timeout_seconds = 1200

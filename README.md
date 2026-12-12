@@ -1,2 +1,111 @@
 # CTOLoopRust
-2.0 for Governed GitHub-to-Codex automation for issue delivery, PR review, CI diagnosis, and reviewed Issue-to-PR implementation.
+
+**Event-driven, unattended GitHub issue delivery in Rust.** Give an authorized issue the `agent:ready` label. CTOLoopRust answers questions, implements code changes in isolated Git worktrees, runs local checks and opens a pull request. A durable worker follows reviews and merges across restarts. No human needs to keep a terminal open or advance each step.
+
+This is a standalone port of [CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d). It builds a single `ctoloop` executable with bundled SQLite. It requires neither Python nor GitHub Actions. The [example configuration](config.example.toml) enables the durable workflow and independent verification. Auto-merge and production updates are opt-in. A job pauses for input when the worker cannot verify a change or recover safely.
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[Ready issue] --> B[Check author and labels]
+    B --> Q[(SQLite queue and leases)]
+    Q --> T{Read-only triage}
+    T -->|Question| R[Post answer]
+    T -->|Change| P[Define acceptance criteria and tasks]
+    P --> W[Isolated Git worktrees]
+    W --> V[Local checks and independent review]
+    V -->|Retry with evidence| W
+    V -->|Budget or policy stop| N[Needs input]
+    V -->|Accepted tree| G[Commit, push and open PR]
+    G --> H[Watch PR state and reviews]
+    E[Explicit event or fallback poll] --> H
+    H -->|Wake job| Q
+    H -->|Merged and configured| D[Update production and verify health]
+    V -.-> L[(Decisions, receipts and spend)]
+    D -.-> L
+```
+
+The watcher sleeps between observations. An external event wakes the matching job, and the worker reads the current PR from GitHub before acting. Events can be delivered through the CLI. No inbound HTTP server is required. The default issue discovery mechanism is polling.
+
+## Build and test locally
+
+Use macOS or Linux, Git, Bash, a C compiler and stable Rust with Cargo, rustfmt and Clippy. The test suite creates temporary local Git repositories. Its GitHub and Codex commands are fixtures.
+
+```sh
+git clone https://github.com/jamessfbay/CTOLoopRust.git
+cd CTOLoopRust
+./scripts/acceptance.sh
+cargo run --locked --release --example durable
+```
+
+Cargo downloads missing dependencies on the first build. With the lockfile dependencies cached, use `CARGO_NET_OFFLINE=true ./scripts/acceptance.sh`. See [local acceptance](ACCEPTANCE.md) for coverage and limitations.
+
+## Connect a repository
+
+Live operation uses GitHub CLI (`gh`), Codex CLI and the target project's build tools. Issue images use `curl`. Run the worker under a dedicated OS account on a host suitable for executing the target's build and test commands.
+
+Check `codex exec --help` for `--ephemeral`, `--output-schema`, `--output-last-message` and `--json`. If the CLI on your PATH is older, set `codex.executable` to a compatible binary. On macOS, one possible location is `/Applications/Codex.app/Contents/Resources/codex`.
+
+1. Copy `config.example.toml` to `config.toml`. Set the repository, local checkout, base branch, worktree directory, Git author and validation commands. Select a model available to your Codex account. An empty model uses the CLI default.
+2. Restrict who can apply the ready label. Set `automation.allowed_issue_authors` to restrict authors too. An empty list allows any author with a ready issue.
+3. For interactive setup, uncomment `repositories.github.auth_config_dir` and choose a separate directory per account. Run `./auth.sh --list` and `./auth.sh 1` to authenticate and clone. For an existing checkout, you can use an authenticated CLI or specify `token_env` with the **name** of a repository-specific environment variable.
+4. Run the checks below. `bootstrap` creates or updates GitHub labels. `watch` starts live processing and can publish branches, PRs and comments.
+
+```sh
+export PATH="$PWD/target/release:$PATH"
+ctoloop doctor
+ctoloop bootstrap
+ctoloop watch
+```
+
+For background operation, use `./start.sh` and `./stop.sh` or adapt [the systemd unit](systemd/ctoloop-rust.service). Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE` and `CTOLOOP_STOP_TIMEOUT`.
+
+## Run and inspect one issue
+
+```sh
+ctoloop patch-issue --repository org/repo --issue 7
+ctoloop drain --limit 1
+ctoloop workflow-status --id issue:org/repo:7
+ctoloop history
+ctoloop history --run-id 1
+ctoloop evidence --run-id 1
+```
+
+In durable mode, `once` discovers ready issues and `patch-issue` targets one ready issue. Both enqueue work. Run `drain` for a bounded batch of due jobs or leave `watch` running. A drained job can end in `needs_input`, `failed` or a scheduled retry. Check the job status before treating a batch as successful. With the runtime disabled, issue delivery runs synchronously.
+
+For an active watch on PR 8, use a unique delivery key for each new event. Replaying a key is safe.
+
+```sh
+ctoloop workflow-event --id pr:org/repo:8 --key delivery-42 \
+  --type github-pr --resource 'org/repo#8' --payload-json '{}'
+ctoloop workflow-status --id pr:org/repo:8
+```
+
+| Operation | Command or setting |
+| --- | --- |
+| Review a PR locally | `ctoloop review-pr --pr 8 --json` |
+| Read an existing failed run on a project that uses Actions | `ctoloop diagnose-ci --run-id 42` |
+| Post a report as a PR comment | Add `--pr 8 --publish` when the PR is not already specified |
+| Synchronize a production checkout without running deployment hooks | `./update.sh org/repo` |
+| Resume a stopped deployment after resolving the cause | `ctoloop retry-production --id production:org/repo:8` |
+| Configure multiple projects | Repeat `[[repositories]]` with unique checkout and worktree paths. Use `--repository org/repo` for targeted commands |
+
+## Delivery controls
+
+- **Local gates.** Configure validation as named argv arrays. Governed delivery freezes the commands, checks path ownership, records receipts against each candidate tree and reruns validation on the integrated tree. Protect validator sources with `frozen_paths`. The verifier runs separately in read-only mode.
+- **Optional planning.** Enable `workflow.blueprint` for dependency-ordered tasks with owned paths. Lean can check the dependency order. Enable `workflow.compete` for independent candidates selected by a numeric score or blind review. A scoring command must print exactly one line such as `SCORE: 12.5`. Enable `workflow.looper` for replanning after failed attempts.
+- **Costs and reuse.** Set call, token and time limits in `workflow.budget`. Zero means unlimited. A token limit serializes model candidates and missing usage pauses the job. `workflow.knowledge` reuses selected outcomes from the same repository and playbook. Optional gstack guidance comes from local skill files.
+- **Recovery.** SQLite transactions coordinate workers. Leases expire after a crash. Heartbeats renew ownership, while a separate stall timer tracks progress. Allow enough time for your slowest stage. Git tree and commit IDs let a retry check an existing branch or PR. Keep the checkout and its Git objects available while jobs are active.
+- **Production.** A configured production target enables synchronization after merge. Use a dedicated clean checkout for fast-forward updates or a separate checkout to copy tracked files. Keep production commands idempotent. Enable `durable_update` for checkpoints and `verify_after_update` for health checks. A failed health check does not roll back files.
+- **GitHub checks.** The sample sets `github.observe_checks = false`. Older configurations that omit it still observe existing check results. No command dispatches a CI workflow. Other repositories may have their own automation triggered by pushes.
+
+## Migrating from CTOLoop
+
+Start with a new state directory or stop the old worker and back up its SQLite database before testing a copy. The database lives in `state/runs.sqlite3` beside the config. Relative checkout and worktree paths resolve from the working directory. Use absolute paths for services. The CLI accepts legacy single-repository TOML and multi-repository TOML.
+
+History, evidence and watcher events have been exercised across both implementations. Finish active deliveries and deployments on their original worker when possible. Different policy fingerprints or missing Git objects can pause an in-flight migration. Keep one writer implementation per installation.
+
+The Cloudflare `security-audit` workflow and gstack `cso` stage are unavailable in this build. The reserved audit command exits with an error and audit-labeled issues pause. No audit result is generated.
+
+[MIT license](LICENSE)

@@ -1,0 +1,372 @@
+{
+  "triage": {
+    "type": "object",
+    "properties": {
+      "intent": {
+        "type": "string",
+        "enum": [
+          "code_change",
+          "conversation"
+        ]
+      },
+      "reason": {
+        "type": "string"
+      },
+      "answer": {
+        "type": "string"
+      },
+      "playbook": {
+        "type": "string",
+        "enum": [
+          "bug_fix",
+          "feature",
+          "refactor",
+          "performance",
+          "documentation",
+          "maintenance"
+        ]
+      },
+      "exit_criteria": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 8
+      }
+    },
+    "required": [
+      "intent",
+      "reason",
+      "answer",
+      "playbook",
+      "exit_criteria"
+    ],
+    "additionalProperties": false
+  },
+  "review": {
+    "type": "object",
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "comment",
+          "request_changes"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "severity": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "high",
+                "medium",
+                "low"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "suggestion": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "severity",
+            "title",
+            "file",
+            "line",
+            "detail",
+            "suggestion"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "verdict",
+      "summary",
+      "findings"
+    ],
+    "additionalProperties": false
+  },
+  "diagnosis": {
+    "type": "object",
+    "properties": {
+      "classification": {
+        "type": "string",
+        "enum": [
+          "code_failure",
+          "test_failure",
+          "flaky",
+          "infrastructure",
+          "unknown"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "root_causes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "recommended_actions": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "suspected_files": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "classification",
+      "summary",
+      "root_causes",
+      "evidence",
+      "recommended_actions",
+      "suspected_files"
+    ],
+    "additionalProperties": false
+  },
+  "defaults": {
+    "bug_fix": [
+      "The reported failure is covered by a regression check or equivalent evidence.",
+      "The configured validation commands pass.",
+      "An independent verifier finds no blocking correctness regression."
+    ],
+    "feature": [
+      "The requested observable behavior is implemented.",
+      "The configured validation commands pass.",
+      "An independent verifier confirms the change matches the Issue."
+    ],
+    "refactor": [
+      "Existing observable behavior is preserved.",
+      "The configured validation commands pass.",
+      "An independent verifier finds no unintended blast radius."
+    ],
+    "performance": [
+      "The performance claim has reproducible before/after evidence when practical.",
+      "The configured validation commands pass.",
+      "An independent verifier confirms correctness was preserved."
+    ],
+    "documentation": [
+      "The documentation matches the current implementation and configuration.",
+      "Configured documentation or repository validation passes.",
+      "An independent verifier finds no misleading instructions."
+    ],
+    "maintenance": [
+      "The requested repository maintenance is complete.",
+      "The configured validation commands pass.",
+      "An independent verifier finds no blocking regression."
+    ]
+  },
+  "verify": {
+    "type": "object",
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "needs_changes",
+          "needs_input"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "criteria": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "criterion": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "satisfied",
+                "unsatisfied",
+                "inconclusive"
+              ]
+            },
+            "evidence": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "criterion",
+            "status",
+            "evidence"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "verdict",
+      "summary",
+      "criteria",
+      "findings"
+    ],
+    "additionalProperties": false
+  },
+  "blueprint": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "goal": {
+              "type": "string"
+            },
+            "depends_on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "owned_paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "oracle": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "goal",
+            "depends_on",
+            "owned_paths",
+            "oracle"
+          ]
+        }
+      }
+    },
+    "required": [
+      "items"
+    ]
+  },
+  "choice": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "selected": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "selected",
+      "reason"
+    ]
+  },
+  "replan": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "strategy": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "strategy",
+      "evidence"
+    ]
+  },
+  "stage": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "completed",
+          "needs_input",
+          "failed"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "tests": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "changed_files": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "status",
+      "summary",
+      "findings",
+      "tests",
+      "changed_files"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,28 @@
+[package]
+name = "ctoloop-rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+description = "Event-driven GitHub issue delivery and durable local validation"
+repository = "https://github.com/jamessfbay/CTOLoopRust"
+
+[[bin]]
+name = "ctoloop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive","env"] }
+glob = "0.3"
+libc = "0.2"
+rand = "0.8"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled","serde_json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+toml = "0.8"
+url = "2"
