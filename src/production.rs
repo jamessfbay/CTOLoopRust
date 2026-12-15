@@ -3,47 +3,200 @@ use crate::{
     config::{Check, Repo},
     db::pause,
     github::{number, string},
-    process::{command, freeze, git, hash, origin},
+    process::{command, freeze, git, hash, origin, run},
     queue::Outcome,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use serde_json::{json, Value as V};
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-fn target(root: &Path, name: &str) -> Result<PathBuf> {
-    ensure!(crate::config::relative(name), "unsafe tracked path");
+fn entry(root: &Path, name: &Path) -> Result<Option<fs::Metadata>> {
     let mut dest = root.to_path_buf();
-    for part in name.split('/') {
+    let mut parts = name.components().peekable();
+    while let Some(part) = parts.next() {
         dest.push(part);
-        ensure!(!dest.is_symlink(), "symbolic link in production path");
-    }
-    Ok(dest)
-}
-pub fn copy_tracked(checkout: &Path, dest: &Path, previous: &str, commit: &str) -> Result<()> {
-    let paths = git(checkout, &["ls-tree", "-rz", "--name-only", commit])?;
-    let names: HashSet<_> = paths.split_terminator('\0').collect();
-    let old = git(checkout, &["ls-tree", "-rz", "--name-only", previous])?;
-    for name in old.split_terminator('\0').filter(|p| !names.contains(p)) {
-        let p = target(dest, name)?;
-        if p.exists() {
-            ensure!(p.is_file(), "refusing to delete directory");
-            fs::remove_file(p)?;
+        let meta = match fs::symlink_metadata(&dest) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            !meta.is_symlink(),
+            "symbolic link in production path {:?}",
+            dest
+        );
+        if parts.peek().is_none() {
+            return Ok(Some(meta));
+        }
+        if !meta.is_dir() {
+            return Ok(None);
         }
     }
-    for name in names {
-        let src = target(checkout, name)?;
-        let dst = target(dest, name)?;
-        ensure!(src.is_file(), "only regular files are supported");
-        let parent = dst.parent().context("missing parent")?;
-        fs::create_dir_all(parent)?;
-        let tmp = tempfile::NamedTempFile::new_in(parent)?;
-        fs::copy(src, tmp.path())?;
-        tmp.persist(dst)?;
+    Ok(None)
+}
+
+fn tracked(checkout: &Path, revision: &str, regular_only: bool) -> Result<BTreeSet<PathBuf>> {
+    git(checkout, &["ls-tree", "-rz", "--full-tree", revision])?
+        .split_terminator('\0')
+        .map(|row| {
+            let (info, name) = row.split_once('\t').context("invalid tracked file entry")?;
+            ensure!(crate::config::relative(name), "unsafe tracked path");
+            ensure!(
+                !regular_only || info.starts_with("100644 ") || info.starts_with("100755 "),
+                "only regular files are supported: {name}"
+            );
+            Ok(PathBuf::from(name))
+        })
+        .collect()
+}
+
+fn directories(files: &BTreeSet<PathBuf>) -> BTreeSet<&Path> {
+    files
+        .iter()
+        .flat_map(|file| {
+            file.ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty())
+        })
+        .collect()
+}
+
+fn replace_directory(
+    dest: &Path,
+    path: &Path,
+    tracked_dirs: &BTreeSet<&Path>,
+    retiring: &BTreeSet<&Path>,
+    dirs: &mut Vec<(PathBuf, fs::Permissions)>,
+) -> Result<()> {
+    ensure!(
+        tracked_dirs.contains(path),
+        "untracked path blocks production file {:?}",
+        path
+    );
+    let meta = fs::symlink_metadata(dest.join(path))?;
+    ensure!(meta.is_dir(), "production directory blocked by {:?}", path);
+    for child in fs::read_dir(dest.join(path))? {
+        let child = path.join(child?.file_name());
+        if !retiring.contains(child.as_path()) {
+            replace_directory(dest, &child, tracked_dirs, retiring, dirs)?;
+        }
+    }
+    dirs.push((path.to_owned(), meta.permissions()));
+    Ok(())
+}
+
+pub fn copy_tracked(checkout: &Path, dest: &Path, previous: &str, commit: &str) -> Result<()> {
+    let old = tracked(checkout, previous, false)?;
+    let new = tracked(checkout, commit, true)?;
+    let old_dirs = directories(&old);
+    let new_dirs = directories(&new);
+    let mut retiring = BTreeSet::new();
+    for path in old.difference(&new) {
+        if let Some(meta) = entry(dest, path)? {
+            if meta.is_dir() && new_dirs.contains(path.as_path()) {
+                continue;
+            }
+            ensure!(meta.is_file(), "refusing to remove non-file {:?}", path);
+            retiring.insert(path.as_path());
+        }
+    }
+    for path in &new_dirs {
+        if let Some(meta) = entry(dest, path)? {
+            ensure!(
+                meta.is_dir() || retiring.contains(path),
+                "production directory blocked by {:?}",
+                path
+            );
+        }
+    }
+    let mut backups = retiring.clone();
+    let mut obsolete_dirs = vec![];
+    for path in &new {
+        if let Some(meta) = entry(dest, path)? {
+            if meta.is_dir() {
+                replace_directory(dest, path, &old_dirs, &retiring, &mut obsolete_dirs)?;
+            } else {
+                ensure!(meta.is_file(), "production file blocked by {:?}", path);
+                backups.insert(path.as_path());
+            }
+        }
+    }
+
+    // Materialize the pinned tree and preflight the layout before changing live paths.
+    let staging = tempfile::tempdir_in(dest)?;
+    let files = staging.path().join("files");
+    fs::create_dir(&files)?;
+    let mut git = Command::new("git");
+    git.current_dir(checkout)
+        .env("GIT_INDEX_FILE", staging.path().join("index"));
+    run(git.args(["read-tree", commit]), "", 300)?.checked()?;
+    let prefix = format!("--prefix={}/", files.display());
+    let mut git = Command::new("git");
+    git.current_dir(checkout)
+        .env("GIT_INDEX_FILE", staging.path().join("index"));
+    run(git.args(["checkout-index", "--all", &prefix]), "", 300)?.checked()?;
+
+    let mut saved = vec![];
+    let mut removed_dirs = vec![];
+    let mut created_dirs = vec![];
+    let mut installed = vec![];
+    let result = (|| -> Result<()> {
+        for (i, path) in backups.into_iter().enumerate() {
+            let backup = staging.path().join(format!("backup-{i}"));
+            fs::rename(dest.join(path), &backup)?;
+            saved.push((path, backup));
+        }
+        for (path, permissions) in obsolete_dirs {
+            fs::remove_dir(dest.join(&path))?;
+            removed_dirs.push((path, permissions));
+        }
+        for path in new_dirs {
+            let target = dest.join(path);
+            if !target.is_dir() {
+                fs::create_dir(&target)?;
+                created_dirs.push(target);
+            }
+        }
+        for path in &new {
+            let target = dest.join(path);
+            fs::rename(files.join(path), &target)?;
+            installed.push(target);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let restore = (|| -> std::io::Result<()> {
+            for path in installed {
+                fs::remove_file(path)?;
+            }
+            for path in created_dirs.into_iter().rev() {
+                fs::remove_dir(path)?;
+            }
+            for (path, permissions) in removed_dirs.into_iter().rev() {
+                let target = dest.join(path);
+                fs::create_dir(&target)?;
+                fs::set_permissions(target, permissions)?;
+            }
+            for (path, backup) in saved {
+                fs::rename(backup, dest.join(path))?;
+            }
+            Ok(())
+        })();
+        if let Err(restore_error) = restore {
+            let backup = staging.keep();
+            return Err(error.context(format!(
+                "production copy and restore failed ({restore_error}); backups at {:?}",
+                backup
+            )));
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -59,12 +212,14 @@ fn verify(r: &Repo, path: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn paths(r: &Repo) -> Result<(&Path, &Path)> {
+fn paths(r: &Repo) -> Result<(&Path, &Path, fs::File)> {
     let dest = Path::new(&r.production_path);
     ensure!(
         !r.production_path.is_empty() && dest.is_dir(),
         "missing production destination"
     );
+    let lock = fs::File::open(dest)?;
+    lock.try_lock().context("production destination is busy")?;
     let checkout = if r.production_checkout_path.is_empty() {
         dest
     } else {
@@ -91,26 +246,23 @@ fn paths(r: &Repo) -> Result<(&Path, &Path)> {
         )?;
     }
     verify(r, checkout)?;
-    Ok((dest, checkout))
+    Ok((dest, checkout, lock))
 }
-fn sync(r: &Repo, path: &Path) -> Result<String> {
+fn fetch_target(r: &Repo, path: &Path) -> Result<String> {
     r.remote(path, &["fetch", "origin", &r.base_branch])?;
-    let remote = format!("origin/{}", r.base_branch);
-    git(path, &["merge", "--ff-only", &remote])?;
-    let head = git(path, &["rev-parse", "HEAD"])?;
-    ensure!(
-        head == git(path, &["rev-parse", &remote])?,
-        "production ahead of origin"
-    );
-    Ok(head)
+    let target = git(path, &["rev-parse", &format!("origin/{}", r.base_branch)])?;
+    git(path, &["merge-base", "--is-ancestor", "HEAD", &target])
+        .context("production cannot fast-forward to origin")?;
+    Ok(target)
 }
 pub fn manual(r: &Repo) -> Result<String> {
-    let (dest, checkout) = paths(r)?;
+    let (dest, checkout, _lock) = paths(r)?;
     let prior = git(checkout, &["rev-parse", "HEAD"])?;
-    let commit = sync(r, checkout)?;
+    let commit = fetch_target(r, checkout)?;
     if dest != checkout {
         copy_tracked(checkout, dest, &prior, &commit)?;
     }
+    git(checkout, &["merge", "--ff-only", &commit])?;
     Ok(commit)
 }
 fn policy(ctx: ContextRun) -> String {
@@ -202,7 +354,7 @@ impl ContextRun<'_> {
             return Err(pause("PR not merged on the expected branch"));
         }
         self.fence()?;
-        let (dest, checkout) = paths(r)?;
+        let (dest, checkout, _lock) = paths(r)?;
         let previous = if data["previous"].is_string() {
             string(&data["previous"]).into()
         } else {
@@ -214,10 +366,24 @@ impl ContextRun<'_> {
             string(&data["commit"]).into()
         } else {
             self.fence()?;
-            let rev = sync(r, checkout)?;
-            self.save("fast-forwarded", json!({"commit":rev}))?;
+            let rev = fetch_target(r, checkout)?;
+            self.save("target-selected", json!({"commit":rev}))?;
             rev
         };
+        let head = git(checkout, &["rev-parse", "HEAD"])?;
+        if head != previous && head != commit {
+            return Err(pause("production checkout moved"));
+        }
+        self.fence()?;
+        if dest != checkout && data["copied"] != true {
+            copy_tracked(checkout, dest, &previous, &commit)?;
+        }
+        if head != commit {
+            git(checkout, &["merge", "--ff-only", &commit])?;
+        }
+        if data["copied"] != true {
+            self.save("synchronized", json!({"copied":true}))?;
+        }
         let unchanged = || -> Result<()> {
             if git(checkout, &["rev-parse", "HEAD"])? != commit {
                 return Err(pause("production checkout moved"));
@@ -225,11 +391,6 @@ impl ContextRun<'_> {
             Ok(())
         };
         unchanged()?;
-        if dest != checkout && data["copied"] != true {
-            self.fence()?;
-            copy_tracked(checkout, dest, &previous, &commit)?;
-            self.save("copied", json!({"copied":true}))?;
-        }
         for (i, check) in r
             .production_commands
             .iter()
@@ -261,9 +422,7 @@ impl ContextRun<'_> {
         Ok(Outcome::Done("production-updated".into()))
     }
     pub fn poll_deployments(&self) -> Result<()> {
-        if self.repo.production_path.is_empty() {
-            return Ok(());
-        }
+        let has_target = !self.repo.production_path.is_empty();
         let c = self.db.conn()?;
         let mut s = c.prepare(
             "SELECT id, issue_number, detail
@@ -272,10 +431,13 @@ impl ContextRun<'_> {
              AND NOT EXISTS (
              SELECT 1
              FROM durable_workflows
-             WHERE kind='production-update' AND json_extract(payload, '$.run_id')=runs.id)",
+             WHERE json_extract(payload, '$.run_id')=runs.id AND (
+                 kind='production-update' OR
+                 (NOT ?2 AND kind='pr-lifecycle' AND status IN ('pending', 'running', 'waiting'))
+             ))",
         )?;
         let rows = s
-            .query_map([&self.repo.repository], |r| {
+            .query_map(params![self.repo.repository, has_target], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -296,6 +458,10 @@ impl ContextRun<'_> {
                     )?;
                 }
                 "MERGED" => {
+                    if !has_target {
+                        self.db.finish(id, "pr-merged", &url)?;
+                        continue;
+                    }
                     ensure!(
                         v["baseRefName"] == self.repo.base_branch,
                         "unexpected base branch"

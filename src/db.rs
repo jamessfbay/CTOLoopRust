@@ -58,6 +58,9 @@ impl Db {
     }
     pub fn start(&self, repo: &str, issue: i64, branch: &str) -> Result<i64> {
         let c = self.conn()?;
+        Self::insert_run(&c, repo, issue, branch)
+    }
+    pub(crate) fn insert_run(c: &Connection, repo: &str, issue: i64, branch: &str) -> Result<i64> {
         c.execute(
             "INSERT INTO runs(repository, issue_number, branch, status, created_at,
                  updated_at)
@@ -70,7 +73,7 @@ impl Db {
         self.conn()?.execute(
             "UPDATE runs
              SET status=?, detail=?, updated_at=?
-             WHERE id=? AND status NOT IN ('production-updated', 'pr-closed')",
+             WHERE id=? AND status NOT IN ('production-updated', 'pr-closed', 'pr-merged')",
             params![status, detail, now(), id],
         )?;
         Ok(())

@@ -9,7 +9,7 @@ use crate::{
     security::{self, Profile, Report},
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value as V};
 use std::{
     path::Path,
@@ -124,53 +124,65 @@ impl ContextRun<'_> {
     pub fn poll(&self, which: Option<i64>) -> Result<usize> {
         let r = self.repo;
         let g = &r.github;
-        self.poll_deployments()?;
-        let items = if let Some(n) = which {
-            vec![r.issue(n)?]
-        } else {
-            let v = r.query(&[
-                "issue",
-                "list",
-                "--state",
-                "open",
-                "--label",
-                &g.ready_label,
-                "--limit",
-                &g.max_issues_per_poll.max(1).to_string(),
-                "--json",
-                "number,title,body,url,author,labels",
-            ])?;
-            v.as_array().context("expected issue list")?.clone()
-        };
-        let mut count = 0;
-        for issue in items {
-            let n = issue["number"].as_i64().context("missing number")?;
-            if !label(&issue, &g.ready_label) || label(&issue, &g.working_label) {
-                ensure!(which.is_none(), "issue not ready or already claimed");
-                continue;
-            }
+        if let Some(n) = which {
+            let issue = r.issue(n)?;
+            ensure!(
+                label(&issue, &g.ready_label)
+                    && !label(&issue, &g.working_label)
+                    && issue["state"] != "CLOSED",
+                "issue not ready or already claimed"
+            );
             self.authorize(&issue)?;
-            if self.cfg.workflow.durable() {
-                if self.db.enqueue(
-                    &format!("issue:{}:{n}", r.repository),
-                    &r.repository,
-                    n,
-                    "issue-delivery",
-                    json!({"issue_number":n}),
-                    true,
-                )? {
-                    count += 1
+            return Ok(usize::from(self.submit_issue(n)?));
+        }
+        let limit = g.max_issues_per_poll.max(1);
+        let page_size = limit.clamp(30, 100) as usize;
+        let mut count = 0;
+        // Count newly accepted jobs, so labels on skipped items cannot block later pages.
+        for page in 1.. {
+            let items = r.ready_issues(page, page_size)?;
+            for issue in &items {
+                if issue.get("pull_request").is_some()
+                    || !label(issue, &g.ready_label)
+                    || label(issue, &g.working_label)
+                    || !self.authorized(string(&issue["user"]["login"]))
+                {
+                    continue;
                 }
-            } else {
-                Self { issue: n, ..*self }.issue_job()?;
-                count += 1
+                let n = issue["number"].as_i64().context("missing number")?;
+                count += usize::from(self.submit_issue(n)?);
+                if count as u64 >= limit {
+                    break;
+                }
+            }
+            if count as u64 >= limit || items.len() < page_size {
+                break;
             }
         }
+        self.poll_deployments()?;
         Ok(count)
     }
-    fn authorize(&self, v: &V) -> Result<()> {
+    fn submit_issue(&self, n: i64) -> Result<bool> {
+        if self.cfg.workflow.durable() {
+            return self.db.enqueue(
+                &format!("issue:{}:{n}", self.repo.repository),
+                &self.repo.repository,
+                n,
+                "issue-delivery",
+                json!({"issue_number":n}),
+                true,
+            );
+        }
+        Self { issue: n, ..*self }.issue_job()?;
+        Ok(true)
+    }
+    fn authorized(&self, login: &str) -> bool {
         let allowed = &self.cfg.automation.allowed_issue_authors;
-        if !allowed.is_empty() && !allowed.iter().any(|a| v["author"]["login"] == *a) {
+        allowed.is_empty()
+            || (!login.is_empty() && allowed.iter().any(|a| a.eq_ignore_ascii_case(login)))
+    }
+    fn authorize(&self, v: &V) -> Result<()> {
+        if !self.authorized(string(&v["author"]["login"])) {
             return Err(pause("unauthorized issue author"));
         }
         Ok(())
@@ -196,6 +208,8 @@ impl ContextRun<'_> {
         git(r.cwd(), &["check-ref-format", "--branch", &name])?;
         let id = if self.run_id > 0 {
             self.run_id
+        } else if let Some(job) = self.job {
+            job.start_run(&name)?
         } else {
             self.db.start(&r.repository, n, &name)?
         };
@@ -203,8 +217,20 @@ impl ContextRun<'_> {
             run_id: id,
             ..*self
         };
-        ctx.save("claimed", json!({"run_id":id,"branch":name}))?;
-        let result = ctx.process(&issue, &name, data);
+        ctx.save("claimed", json!({}))?;
+        let result = (|| {
+            if let Some(job) = ctx.job {
+                if job.iteration > 1 {
+                    Worktree::reap(ctx, job.iteration - 1)?;
+                    ctx.db.conn()?.execute(
+                        "UPDATE runs SET status='running', detail='', updated_at=?
+                         WHERE id=? AND status IN ('failed', 'needs_input')",
+                        params![crate::db::now(), id],
+                    )?;
+                }
+            }
+            ctx.process(&issue, &name, data)
+        })();
         if let Err(e) = &result {
             ctx.fence()?;
             let waiting = paused(e);
@@ -301,7 +327,7 @@ impl ContextRun<'_> {
             ));
         }
         r.remote(r.cwd(), &["fetch", "origin", &r.base_branch])?;
-        let work = Worktree::new(r, &format!("origin/{}", r.base_branch))?;
+        let work = Worktree::new(*self, &format!("origin/{}", r.base_branch))?;
         let head = git(&work.path, &["rev-parse", "HEAD"])?;
         let tree = deliver(*self, issue, &triage, &work.path)?;
         self.fence()?;
@@ -425,7 +451,13 @@ impl ContextRun<'_> {
             "pr-created",
             json!({"pr_url":url,"delivery_phase":"pr-created"}),
         )?;
-        r.labels(n, &g.pr_label, &[&g.working_label])?;
+        let mut remove = vec![g.working_label.as_str()];
+        for name in [&g.failed_label, &g.ready_label] {
+            if label(issue, name) {
+                remove.push(name);
+            }
+        }
+        r.labels(n, &g.pr_label, &remove)?;
         if a.enable_auto_merge {
             self.fence()?;
             let method = format!("--{}", a.merge_method);
@@ -448,7 +480,7 @@ impl ContextRun<'_> {
         self.fence()?;
         self.db.finish(self.run_id, "pr-open", &url)?;
         if self.cfg.workflow.durable() {
-            self.db.enqueue(&format!("pr:{}:{pr}",r.repository),&r.repository,n,"pr-lifecycle",json!({"pr_number":pr,"pr_url":url,"run_id":self.run_id,"head_sha":sha,"playbook":plan["playbook"],"exit_criteria":plan["exit_criteria"]}),false)?;
+            self.db.enqueue(&format!("pr:{}:{pr}",r.repository),&r.repository,n,"pr-lifecycle",json!({"pr_number":pr,"pr_url":url,"run_id":self.run_id,"accepted_head_sha":sha,"playbook":plan["playbook"],"exit_criteria":plan["exit_criteria"]}),false)?;
         }
         self.decision("delivery", &url, "pr-open")?;
         let _ = r.comment(n, &format!("Validated pull request opened: {url}"));
@@ -517,6 +549,26 @@ impl ContextRun<'_> {
         )?;
         Ok(Outcome::Done(status.into()))
     }
+    fn cleanup_issue(&self, job: &Job) -> Result<Outcome> {
+        let iteration = job.data["iteration"].as_i64().context("missing attempt")?;
+        Worktree::reap(*self, iteration)?;
+        let original = self.db.status(string(&job.data["job_id"]))?;
+        if original["iteration"] == iteration && original["state"] == "interrupted" {
+            let r = self.repo;
+            let g = &r.github;
+            let issue = r.issue(self.issue)?;
+            self.fence()?;
+            if label(&issue, &g.working_label) {
+                r.labels(
+                    self.issue,
+                    &g.failed_label,
+                    &[&g.working_label, &g.ready_label],
+                )?;
+            }
+        }
+        Ok(Outcome::Done("cleaned-up".into()))
+    }
+
     fn pr_job(&self, job: &Job) -> Result<Outcome> {
         let n = job.data["pr_number"].as_i64().context("missing PR")?;
         let url = string(&job.data["pr_url"]);
@@ -524,7 +576,9 @@ impl ContextRun<'_> {
         self.fence()?;
         match string(&v["state"]) {
             "MERGED" => {
-                if self.cfg.workflow.production.durable_update {
+                if self.repo.production_path.is_empty() {
+                    self.db.finish(self.run_id, "pr-merged", url)?;
+                } else if self.cfg.workflow.production.durable_update {
                     self.schedule_update(url)?;
                 }
                 Ok(Outcome::Done("completed".into()))
@@ -534,7 +588,28 @@ impl ContextRun<'_> {
                 Ok(Outcome::Stopped("closed".into()))
             }
             _ => {
-                let state = stage(&v, string(&job.data["head_sha"]));
+                let mut accepted = job.data["accepted_head_sha"].as_str().map(str::to_owned);
+                if accepted.is_none() {
+                    // Older watchers stored the latest observed head over the original.
+                    accepted = self
+                        .db
+                        .conn()?
+                        .query_row(
+                            "SELECT json_extract(payload, '$.commit_sha') FROM durable_workflows
+                         WHERE kind='issue-delivery' AND repository=? AND issue_number=?
+                           AND json_extract(payload, '$.run_id')=?
+                           AND json_type(payload, '$.commit_sha')='text'",
+                            params![job.repo, job.issue, self.run_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    if let Some(sha) = &accepted {
+                        self.save("", json!({"accepted_head_sha":sha}))?;
+                    }
+                }
+                let state = accepted
+                    .as_deref()
+                    .map_or("head_unverified", |sha| stage(&v, sha));
                 self.decision("watcher", string(&v["head_sha"]), state)?;
                 Ok(Outcome::Watch(
                     state.into(),
@@ -603,6 +678,7 @@ impl Service {
         };
         match j.kind.as_str() {
             "issue-delivery" => ctx.issue_job(),
+            "issue-cleanup" => ctx.cleanup_issue(j),
             "pr-lifecycle" => ctx.pr_job(j),
             "production-update" => ctx.deploy(string(&j.data["pr_url"])),
             _ => Err(pause("unknown workflow kind")),
@@ -687,6 +763,37 @@ impl Service {
         }
         Ok(())
     }
+    pub fn retry_issue(&self, key: &str) -> Result<()> {
+        ensure!(self.cfg.workflow.durable(), "durable runtime disabled");
+        let job = self.db.status(key)?;
+        ensure!(
+            job["kind"] == "issue-delivery"
+                && matches!(string(&job["status"]), "failed" | "needs_input"),
+            "expected stopped issue job"
+        );
+        let repo = self.cfg.repo(Some(string(&job["repository"])))?;
+        let issue = repo.issue(
+            job["issue_number"]
+                .as_i64()
+                .context("missing issue number")?,
+        )?;
+        self.context(repo).authorize(&issue)?;
+        ensure!(
+            issue["state"] != "CLOSED" || job["payload"]["commit_sha"].is_string(),
+            "issue is closed"
+        );
+        ensure!(
+            job["payload"]["run_id"].is_number() || label(&issue, &repo.github.ready_label),
+            "issue is not ready and has no delivery checkpoint"
+        );
+        ensure!(
+            self.db
+                .retry_issue(key, job["iteration"].as_i64().context("missing attempt")?)?,
+            "job changed before retry"
+        );
+        Ok(())
+    }
+
     pub fn retry(&self, key: &str) -> Result<()> {
         ensure!(
             self.cfg.workflow.production.durable_update,

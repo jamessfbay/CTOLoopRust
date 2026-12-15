@@ -60,7 +60,7 @@ impl Fixture {
             fs::copy(Path::new("tests/fixtures").join(name), &dest).unwrap();
             fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        f.write("issue",r#"{"number":7,"state":"OPEN","author":{"login":"alice"},"title":"Example","body":"make a change","labels":[{"name":"agent:ready"}],"comments":[],"url":"issue-url"}"#);
+        f.write("issue",r#"{"number":7,"state":"OPEN","author":{"login":"alice"},"user":{"login":"alice"},"title":"Example","body":"make a change","labels":[{"name":"agent:ready"}],"comments":[],"url":"issue-url"}"#);
         f.write("lifecycle",r#"{"state":"OPEN","headRefOid":"abc","baseRefName":"main","statusCheckRollup":[],"reviews":[],"isDraft":false}"#);
         f.write(
             "config.toml",
@@ -213,6 +213,53 @@ fn local_validation_omits_remote_checks_and_tracks_review() {
     assert!(!f.read("log").contains("statusCheckRollup"));
 }
 #[test]
+fn changed_pr_head_stays_changed_across_observations_and_restart() {
+    let f = Fixture::new("[github]\nobserve_checks=false", "");
+    let delivery = f.publish();
+    let original = delivery["payload"]["commit_sha"].as_str().unwrap();
+    let changed = "a".repeat(40);
+    f.write(
+        "lifecycle",
+        &json!({"state":"OPEN","headRefOid":changed,"baseRefName":"main"}).to_string(),
+    );
+    // Simulate a watcher saved by the legacy version after it overwrote its baseline.
+    f.db.conn()
+        .unwrap()
+        .execute(
+            "UPDATE durable_workflows SET payload=json_set(
+                 json_remove(payload, '$.accepted_head_sha'), '$.head_sha', ?1)
+             WHERE id=?2",
+            rusqlite::params![changed, PR],
+        )
+        .unwrap();
+    f.tick();
+    assert_eq!(f.status(PR)["state"], "head_changed");
+    assert_eq!(f.status(PR)["payload"]["accepted_head_sha"], original);
+    for (key, head, expected) in [
+        ("still-changed", changed.as_str(), "head_changed"),
+        ("restored", original, "awaiting_merge"),
+    ] {
+        f.write(
+            "lifecycle",
+            &json!({"state":"OPEN","headRefOid":head,"baseRefName":"main"}).to_string(),
+        );
+        f.run(&[
+            "workflow-event",
+            "--id",
+            PR,
+            "--key",
+            key,
+            "--type",
+            "github-pr",
+            "--resource",
+            "org/repo#8",
+        ]);
+        f.tick();
+        assert_eq!(f.status(PR)["state"], expected);
+    }
+}
+
+#[test]
 fn full_loop_local_git_and_pr_event() {
     let f = Fixture::new("", "");
     let j = f.publish();
@@ -255,7 +302,7 @@ fn full_loop_local_git_and_pr_event() {
     }
     f.tick();
     f.expect(PR, "completed");
-    assert!(f.run(&["history"]).contains("pr-open"));
+    assert!(f.run(&["history"]).contains("\tpr-merged\t"));
     assert!(f
         .run(&["history", "--run-id", &id.to_string()])
         .contains("delivery"));
@@ -674,9 +721,7 @@ call_limit:"unused","[workflow.budget]\nmax_agent_calls_per_issue=2";
 token_limit:"unused","[workflow.budget]\nmax_tokens_per_issue=9";
 }
 
-#[test]
-fn restart_after_sigkill_during_pr_creation() {
-    let f = Fixture::new("", "");
+fn kill_during_pr_creation(f: &Fixture) {
     f.write("hold", "");
     f.run(&["once"]);
     let mut worker = f.command().args(["drain", "--limit", "1"]).spawn().unwrap();
@@ -703,11 +748,48 @@ fn restart_after_sigkill_during_pr_creation() {
             [JOB],
         )
         .unwrap();
+}
+#[test]
+fn restart_after_sigkill_during_pr_creation() {
+    let f = Fixture::new("", "");
+    kill_during_pr_creation(&f);
     f.tick();
     f.expect(JOB, "completed");
     assert_eq!(f.status(JOB)["recovery_attempts"], 1);
     assert_eq!(f.read("model").matches("implementation ").count(), 1);
     assert!(f.at("pr").exists());
+    assert_eq!(f.at("work").read_dir().unwrap().count(), 0);
+}
+#[test]
+fn exhausted_recovery_cleans_up_and_retries_from_the_pushed_checkpoint() {
+    let f = Fixture::new("[workflow.runtime]\nmax_recovery_attempts=0", "");
+    kill_during_pr_creation(&f);
+    let saved = f.status(JOB)["payload"].clone();
+    f.write(
+        "issue",
+        &f.read("issue").replace("agent:ready", "agent:working"),
+    );
+    f.tick();
+    f.expect(JOB, "failed");
+    f.expect("cleanup:issue:org/repo:7:1", "completed");
+    assert!(f.run(&["history"]).contains("\tfailed\t"));
+    assert_eq!(f.at("work").read_dir().unwrap().count(), 0);
+    assert!(f
+        .read("log")
+        .contains("issue edit 7 --add-label agent:failed --remove-label agent:working"));
+
+    f.write(
+        "issue",
+        &f.read("issue").replace("agent:working", "agent:failed"),
+    );
+    f.run(&["retry-issue", "--id", JOB]);
+    f.tick();
+    f.expect(JOB, "completed");
+    let resumed = &f.status(JOB)["payload"];
+    assert_eq!(resumed["run_id"], saved["run_id"]);
+    assert_eq!(resumed["commit_sha"], saved["commit_sha"]);
+    assert_eq!(f.read("model").matches("implementation ").count(), 1);
+    assert!(f.read("log").contains("issue edit 7 --add-label agent:pr-open --remove-label agent:working --remove-label agent:failed"));
 }
 #[test]
 fn script_watch_starts_once_and_stops() {
@@ -718,7 +800,7 @@ fn script_watch_starts_once_and_stops() {
     f.script("stop.sh", &[]);
     assert!(first.contains("Started") && second.contains("Already running"));
     assert!(!f.at("state/ctoloop.pid").exists());
-    assert!(f.read("log").contains("issue list"));
+    assert!(f.read("log").contains("api repos/org/repo/issues"));
 }
 #[test]
 fn script_auth_lists_repositories_without_login() {
@@ -762,6 +844,52 @@ fn manual_update_refuses_dirty_checkout() {
     assert_eq!(f.read("prod/protected"), "local");
 }
 #[test]
+fn production_layout_changes_are_preflighted_before_copy_or_fast_forward() {
+    let f = Fixture::new(
+        "",
+        "production_path=\"prod\"\nproduction_checkout_path=\"checkout\"",
+    );
+    fs::create_dir(f.at("repo/dir")).unwrap();
+    f.write("repo/dir/old", "old");
+    f.write("repo/to-dir", "old regular file");
+    commit_all(&f, true);
+    let prior = git(&f.at("repo"), &["rev-parse", "HEAD"]).unwrap();
+    git(f.dir.path(), &["clone", "remote.git", "checkout"]).unwrap();
+    fs::create_dir_all(f.at("prod/dir")).unwrap();
+    f.write("prod/dir/old", "old");
+    f.write("prod/dir/local", "local data");
+    f.write("prod/to-dir", "old regular file");
+    f.write("prod/protected", "0");
+
+    git(&f.at("repo"), &["rm", "dir/old", "to-dir"]).unwrap();
+    f.write("repo/dir", "new regular file");
+    fs::create_dir(f.at("repo/to-dir")).unwrap();
+    f.write("repo/to-dir/new", "new child");
+    f.write("repo/protected", "1");
+    commit_all(&f, true);
+
+    let conflict = f.command().arg("update").output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("untracked path"));
+    assert_eq!(
+        git(&f.at("checkout"), &["rev-parse", "HEAD"]).unwrap(),
+        prior
+    );
+    assert_eq!(f.read("prod/dir/old"), "old");
+    assert_eq!(f.read("prod/dir/local"), "local data");
+    assert_eq!(f.read("prod/to-dir"), "old regular file");
+    assert_eq!(f.read("prod/protected"), "0");
+
+    fs::remove_file(f.at("prod/dir/local")).unwrap();
+    let head = f.run(&["update"]);
+    assert_ne!(head.trim(), prior);
+    assert_eq!(f.read("prod/dir"), "new regular file");
+    assert_eq!(f.read("prod/to-dir/new"), "new child");
+    assert_eq!(f.read("prod/protected"), "1");
+    assert_eq!(f.run(&["update"]), head);
+}
+
+#[test]
 fn author_filter_applies_before_scheduling() {
     let f = Fixture::new("[automation]\nallowed_issue_authors=[\"bob\"]", "");
     let out = f
@@ -772,6 +900,32 @@ fn author_filter_applies_before_scheduling() {
     assert!(!out.status.success());
     assert!(f.db.acquire().unwrap().is_none());
     assert!(!f.at("model").exists());
+}
+#[test]
+fn polling_skips_ineligible_issues_and_fills_the_limit_from_later_pages() {
+    let f = Fixture::new(
+        "[github]\nmax_issues_per_poll=1\n[automation]\nallowed_issue_authors=[\"alice\"]",
+        "",
+    );
+    let issue =
+        |n, login| json!({"number":n,"user":{"login":login},"labels":[{"name":"agent:ready"}]});
+    let mut first_page: Vec<_> = (100..130).map(|n| issue(n, "bob")).collect();
+    first_page[0] = json!({
+        "number": 100, "pull_request": {}, "user":{"login":"alice"},
+        "labels":[{"name":"agent:ready"}],
+    });
+    f.write("issues-1", &json!(first_page).to_string());
+    f.write(
+        "issues-2",
+        &json!([issue(7, "alice"), issue(8, "alice")]).to_string(),
+    );
+    assert!(f.run(&["once"]).contains("Processed 1"));
+    f.expect(JOB, "pending");
+    assert!(f.db.status("issue:org/repo:8").is_err());
+    assert!(f.db.status("issue:org/repo:100").is_err());
+    assert!(f.run(&["once"]).contains("Processed 1"));
+    f.expect("issue:org/repo:8", "pending");
+    assert!(f.read("log").contains("page=2"));
 }
 #[test]
 fn explicit_issue_requires_ready_label() {

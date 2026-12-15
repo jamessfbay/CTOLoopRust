@@ -74,6 +74,8 @@ ctoloop evidence --run-id 1
 
 In durable mode, `once` discovers ready issues and `patch-issue` targets one ready issue. Both enqueue work. Run `drain` for a bounded batch of due jobs or leave `watch` running. A drained job can end in `needs_input`, `failed` or a scheduled retry. Check the job status before treating a batch as successful. With the runtime disabled, issue delivery runs synchronously.
 
+Batch discovery counts newly accepted issues toward `max_issues_per_poll` and checks further pages for eligible work. An explicitly selected issue still has to pass its label and author checks.
+
 For an active watch on PR 8, use a unique delivery key for each new event. Replaying a key is safe.
 
 ```sh
@@ -88,6 +90,7 @@ ctoloop workflow-status --id pr:org/repo:8
 | Read an existing failed run on a project that uses Actions | `ctoloop diagnose-ci --run-id 42` |
 | Post a report as a PR comment | Add `--pr 8 --publish` when the PR is not already specified |
 | Synchronize a production checkout without running deployment hooks | `./update.sh org/repo` |
+| Resume a stopped issue from its saved checkpoint | `ctoloop retry-issue --id issue:org/repo:7` |
 | Resume a stopped deployment after resolving the cause | `ctoloop retry-production --id production:org/repo:8` |
 | Configure multiple projects | Repeat `[[repositories]]` with unique checkout and worktree paths. Use `--repository org/repo` for targeted commands |
 
@@ -97,7 +100,8 @@ ctoloop workflow-status --id pr:org/repo:8
 - **Optional planning.** Enable `workflow.blueprint` for dependency-ordered tasks with owned paths. Lean can check the dependency order. Enable `workflow.compete` for independent candidates selected by a numeric score or blind review. A scoring command must print exactly one line such as `SCORE: 12.5`. Enable `workflow.looper` for replanning after failed attempts.
 - **Costs and reuse.** Set call, token and time limits in `workflow.budget`. Zero means unlimited. A token limit serializes model candidates and missing usage pauses the job. `workflow.knowledge` reuses selected outcomes from the same repository and playbook. Optional gstack guidance comes from local skill files.
 - **Recovery.** SQLite transactions coordinate workers. Leases expire after a crash. Heartbeats renew ownership, while a separate stall timer tracks progress. Allow enough time for your slowest stage. Git tree and commit IDs let a retry check an existing branch or PR. Keep the checkout and its Git objects available while jobs are active.
-- **Production.** A configured production target enables synchronization after merge. Use a dedicated clean checkout for fast-forward updates or a separate checkout to copy tracked files. Keep production commands idempotent. Enable `durable_update` for checkpoints and `verify_after_update` for health checks. A failed health check does not roll back files.
+- **PR status.** The watcher keeps the locally accepted commit SHA as its baseline. A different head stays in `head_changed` while the PR is open. With no production target, a merged PR is recorded as `pr-merged` in run history.
+- **Production.** A configured production target enables synchronization after merge. Use a dedicated clean checkout for fast-forward updates or a separate checkout to copy tracked files. The copy validates the destination layout and stages the tracked files before updating live paths. Untracked paths that collide with a file-to-directory or directory-to-file change stop the copy. Keep production commands idempotent. Enable `durable_update` for checkpoints and `verify_after_update` for health checks. A failed health check does not roll back files.
 - **GitHub checks.** The sample sets `github.observe_checks = false`. Older configurations that omit it still observe existing check results. No command dispatches a CI workflow. Other repositories may have their own automation triggered by pushes.
 
 ## Migrating from CTOLoop

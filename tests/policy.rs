@@ -345,7 +345,7 @@ fn lifecycle() {
     assert_eq!(v["checks"], "success");
     assert_eq!(v["review"], "approved");
     assert_eq!(stage(&v, "sha"), "merge_ready");
-    assert_eq!(stage(&v, "prior"), "awaiting_ci")
+    assert_eq!(stage(&v, "prior"), "head_changed")
 }
 #[test]
 fn priority() {

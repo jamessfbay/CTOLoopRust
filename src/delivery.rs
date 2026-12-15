@@ -166,15 +166,70 @@ fn lock_worktrees(repo: &Repo) -> Result<std::fs::File> {
     Ok(dir)
 }
 impl<'a> Worktree<'a> {
-    pub fn new(repo: &'a Repo, tip: &str) -> Result<Self> {
+    fn run_prefix(ctx: ContextRun) -> String {
+        let id = hash(ctx.db.path.as_os_str().as_encoded_bytes());
+        format!("ctoloop-{}-{}-", &id[..12], ctx.run_id)
+    }
+
+    pub fn reap(ctx: ContextRun, through_iteration: i64) -> Result<()> {
+        let repo = ctx.repo;
+        if !Path::new(&repo.worktree_root).exists() {
+            return Ok(());
+        }
+        let _guard = lock_worktrees(repo)?;
+        ctx.fence()?;
+        let prefix = Self::run_prefix(ctx);
+        for entry in std::fs::read_dir(&repo.worktree_root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((iteration, suffix)) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .and_then(|n| n.split_once('-'))
+            else {
+                continue;
+            };
+            if !iteration
+                .parse::<i64>()
+                .is_ok_and(|i| i <= through_iteration)
+                || suffix.len() != 6
+                || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                || !entry.file_type()?.is_dir()
+            {
+                continue;
+            }
+            let path = entry.path().join(&name);
+            if path.exists() {
+                git(
+                    repo.cwd(),
+                    &[
+                        "worktree",
+                        "remove",
+                        "--force",
+                        path.to_str().context("invalid worktree path")?,
+                    ],
+                )?;
+            }
+            std::fs::remove_dir_all(entry.path())?;
+        }
+        Ok(())
+    }
+
+    pub fn new(ctx: ContextRun<'a>, tip: &str) -> Result<Self> {
+        let repo = ctx.repo;
         std::fs::create_dir_all(&repo.worktree_root)?;
+        let _guard = lock_worktrees(repo)?;
+        ctx.fence()?;
+        let prefix = ctx.job.map_or_else(
+            || "ctoloop-".to_owned(),
+            |j| format!("{}{}-", Self::run_prefix(ctx), j.iteration),
+        );
         let dir = tempfile::Builder::new()
-            .prefix("ctoloop-")
+            .prefix(&prefix)
             .tempdir_in(&repo.worktree_root)?;
         let path = dir
             .path()
             .join(dir.path().file_name().context("worktree name")?);
-        let _guard = lock_worktrees(repo)?;
         git(
             repo.cwd(),
             &[
@@ -471,7 +526,7 @@ impl Delivery<'_> {
         strategy: String,
     ) -> Result<std::result::Result<Candidate, (String, String)>> {
         let r = self.ctx.repo;
-        let work = Worktree::new(r, round.tip)?;
+        let work = Worktree::new(self.ctx, round.tip)?;
         let path = &work.path;
         if !round.repair.is_empty() {
             restore(path, round.repair)?;
@@ -501,7 +556,7 @@ impl Delivery<'_> {
                     "task",
                     Some(&round.item.oracle),
                 )?;
-                let integrated = Worktree::new(r, &self.base)?;
+                let integrated = Worktree::new(self.ctx, &self.base)?;
                 restore(&integrated.path, &tree)?;
                 self.inspect(round, &integrated.path, &self.base, &tree)?
             } else {

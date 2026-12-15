@@ -122,6 +122,21 @@ fn repeated_lease_expiry() {
     assert_eq!(db.status("x").unwrap()["status"], "failed")
 }
 #[test]
+fn a_run_is_created_only_with_a_current_lease_and_an_empty_checkpoint() {
+    let f = setup();
+    let db = &f.db;
+    add(db, "x", "issue-delivery");
+    let first = db.acquire().unwrap().unwrap();
+    expire(db);
+    assert!(first.start_run("test-branch").is_err());
+    assert!(db.history(None).unwrap().is_empty());
+    let recovered = db.acquire().unwrap().unwrap();
+    let id = recovered.start_run("test-branch").unwrap();
+    assert_eq!(db.status("x").unwrap()["payload"]["run_id"], id);
+    assert!(recovered.start_run("test-branch").is_err());
+    assert_eq!(db.history(None).unwrap().len(), 1);
+}
+#[test]
 fn stalled_heartbeat_is_fenced() {
     let f = setup();
     let db = &f.db;

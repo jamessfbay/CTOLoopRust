@@ -121,6 +121,11 @@ enum Action {
         #[arg(long)]
         run_id: i64,
     },
+    /// Resume a stopped issue job from its saved checkpoint.
+    RetryIssue {
+        #[arg(long)]
+        id: String,
+    },
     /// Resume a stopped production job.
     RetryProduction {
         #[arg(long)]
@@ -234,6 +239,7 @@ fn main() -> Result<()> {
         Action::Evidence { run_id } => {
             println!("{}", serde_json::to_string_pretty(&s.db.report(run_id)?)?)
         }
+        Action::RetryIssue { id } => s.retry_issue(&id)?,
         Action::RetryProduction { id } => s.retry(&id)?,
         Action::WorkflowStatus { id } => {
             println!("{}", serde_json::to_string_pretty(&s.db.status(&id)?)?)

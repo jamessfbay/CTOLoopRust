@@ -105,6 +105,23 @@ impl Repo {
         ensure!(v["number"] == n, "issue mismatch");
         Ok(v)
     }
+    pub fn ready_issues(&self, page: u64, page_size: usize) -> Result<Vec<V>> {
+        let v = self.query(&[
+            "api",
+            &format!("repos/{}/issues", self.repository),
+            "--method",
+            "GET",
+            "-f",
+            "state=open",
+            "-f",
+            &format!("labels={}", self.github.ready_label),
+            "-F",
+            &format!("page={page}"),
+            "-F",
+            &format!("per_page={page_size}"),
+        ])?;
+        v.as_array().cloned().context("expected issue list")
+    }
     pub fn labels(&self, n: i64, add: &str, remove: &[&str]) -> Result<()> {
         let number = n.to_string();
         let mut a = vec!["issue", "edit", &number];
@@ -210,10 +227,8 @@ pub fn reduce(v: &V) -> V {
     json!({"state":v["state"],"head_sha":v["headRefOid"],"merge_state":v["mergeStateStatus"],"checks":status,"review":review,"draft":v["isDraft"],"base":v["baseRefName"]})
 }
 pub fn stage(v: &V, prior: &str) -> &'static str {
-    if v["checks"] == "unobserved" && !prior.is_empty() && v["head_sha"] != prior {
+    if !prior.is_empty() && v["head_sha"] != prior {
         "head_changed"
-    } else if !prior.is_empty() && v["head_sha"] != prior {
-        "awaiting_ci"
     } else if v["checks"] == "failure" {
         "ci_failed"
     } else if v["checks"] != "success" && v["checks"] != "unobserved" {

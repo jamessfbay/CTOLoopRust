@@ -12,7 +12,7 @@ pub struct Job {
     pub kind: String,
     pub data: V,
     owner: String,
-    iteration: i64,
+    pub(crate) iteration: i64,
     watermark: i64,
 }
 pub enum Outcome {
@@ -37,7 +37,12 @@ impl Db {
                  progress_at)
              VALUES(?1, ?2, ?3, ?4, 'queued', 'pending', ?5, ?6, ?7, ?6, ?6, ?6)
              ON CONFLICT(id) DO UPDATE
-             SET status='pending', state='queued', payload=?5, updated_at=?6,
+             SET status='pending', state='queued',
+                 payload=CASE WHEN kind='issue-delivery' AND status='failed' AND
+                     (state='interrupted' OR last_error IN
+                         ('expired lease or stalled worker', 'workflow deadline exceeded'))
+                     THEN json_remove(payload, '$._execution_failures') ELSE ?5 END,
+                 updated_at=?6,
                  next_wake_at=?6, deadline_at=?7, progress_at=?6, progress_key='',
                  last_error='', result='', recovery_attempts=0
              WHERE ?8 AND status IN ('failed', 'needs_input', 'cancelled', 'completed') AND
@@ -51,6 +56,24 @@ impl Db {
                 t,
                 when(self.rt.max_wait_hours as i64 * 3600),
                 restart
+            ],
+        )? == 1)
+    }
+    pub fn retry_issue(&self, key: &str, iteration: i64) -> Result<bool> {
+        let t = now();
+        Ok(self.conn()?.execute(
+            "UPDATE durable_workflows
+             SET status='pending', state='queued',
+                 payload=json_remove(payload, '$._execution_failures'),
+                 updated_at=?1, next_wake_at=?1, deadline_at=?2, progress_at=?1,
+                 progress_key='', last_error='', result='', recovery_attempts=0
+             WHERE id=?3 AND iteration=?4 AND kind='issue-delivery'
+                 AND status IN ('failed', 'needs_input')",
+            params![
+                t,
+                when(self.rt.max_wait_hours as i64 * 3600),
+                key,
+                iteration
             ],
         )? == 1)
     }
@@ -72,10 +95,18 @@ impl Db {
         )?;
         tx.execute(
             "UPDATE durable_workflows
-             SET status=CASE WHEN recovery_attempts>=?3 THEN 'failed' ELSE 'pending' END,
+             SET status='failed', last_error='workflow deadline exceeded', updated_at=?1
+             WHERE status IN ('waiting', 'pending') AND deadline_at<=?1",
+            [&t],
+        )?;
+        tx.execute(
+            "UPDATE durable_workflows
+             SET status=CASE WHEN recovery_attempts>=?3 OR deadline_at<=?1
+                     THEN 'failed' ELSE 'pending' END,
                  recovery_attempts=recovery_attempts+1, lease_owner=NULL,
-                 lease_expires_at=NULL, next_wake_at=?1, updated_at=?1,
-                 last_error='expired lease or stalled worker'
+                 lease_expires_at=NULL, heartbeat_at=NULL, next_wake_at=?1, updated_at=?1,
+                 last_error=CASE WHEN deadline_at<=?1 THEN 'workflow deadline exceeded'
+                     ELSE 'expired lease or stalled worker' END
              WHERE status='running' AND (lease_expires_at<=?1 OR progress_at<=?2 OR
                  deadline_at<=?1)",
             params![
@@ -86,9 +117,30 @@ impl Db {
         )?;
         tx.execute(
             "UPDATE durable_workflows
-             SET status='failed', last_error='workflow deadline exceeded', updated_at=?1
-             WHERE status IN ('waiting', 'pending') AND deadline_at<=?1",
+             SET state='interrupted'
+             WHERE kind='issue-delivery' AND status='failed' AND state!='interrupted'
+                 AND last_error IN ('expired lease or stalled worker', 'workflow deadline exceeded')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE runs SET status='failed', detail=job.last_error, updated_at=?1
+             FROM durable_workflows job
+             WHERE job.kind='issue-delivery' AND job.status='failed' AND job.state='interrupted'
+                 AND runs.status='running' AND runs.repository=job.repository
+                 AND runs.issue_number=job.issue_number
+                 AND runs.id=json_extract(job.payload, '$.run_id')",
             [&t],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO durable_workflows(id, repository, issue_number, kind, state,
+                 status, payload, next_wake_at, deadline_at, created_at, updated_at, progress_at)
+             SELECT 'cleanup:' || id || ':' || iteration, repository, issue_number, 'issue-cleanup',
+                 'queued', 'pending', json_object('job_id', id, 'iteration', iteration,
+                     'run_id', json_extract(payload, '$.run_id')), ?1, ?2, ?1, ?1, ?1
+             FROM durable_workflows
+             WHERE kind='issue-delivery' AND status='failed' AND state='interrupted'
+                 AND json_extract(payload, '$.run_id')>0",
+            params![t, when(self.rt.max_wait_hours as i64 * 3600)],
         )?;
         tx.execute(
             "UPDATE workflow_watches
@@ -193,6 +245,27 @@ impl Db {
     }
 }
 impl Job {
+    pub fn start_run(&self, branch: &str) -> Result<i64> {
+        let mut c = self.db.conn()?;
+        let tx = c.transaction_with_behavior(Immediate)?;
+        let id = Db::insert_run(&tx, &self.repo, self.issue, branch)?;
+        let changed = tx.execute(
+            "UPDATE durable_workflows SET payload=json_patch(payload, ?1)
+             WHERE id=?2 AND status='running' AND lease_owner=?3 AND iteration=?4
+                 AND lease_expires_at>?5 AND (deadline_at IS NULL OR deadline_at>?5)
+                 AND coalesce(json_extract(payload, '$.run_id'), 0)=0",
+            params![
+                json!({"run_id":id,"branch":branch}),
+                self.key,
+                self.owner,
+                self.iteration,
+                now()
+            ],
+        )?;
+        ensure!(changed == 1, "lease lost or run already attached");
+        tx.commit()?;
+        Ok(id)
+    }
     pub fn heartbeat(&self) -> Result<()> {
         self.save("", json!({}))
     }

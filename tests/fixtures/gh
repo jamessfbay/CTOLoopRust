@@ -6,7 +6,18 @@ case "$1 $2" in
   "repo clone") mkdir -p "$4/.git";;
   "auth login"|"label create"|"pr merge"|"pr comment"|"issue comment") ;;
   "issue view") cat "$FIX/issue" ;;
-  "issue list") if [[ -e "$FIX/empty" ]]; then echo '[]'; else printf '[%s]\n' "$(cat "$FIX/issue")"; fi ;;
+  "api repos/org/repo/issues")
+    page=1
+    for arg in "$@"; do
+      if [[ "$arg" == page=* ]]; then page="${arg#page=}"; fi
+    done
+    if [[ -f "$FIX/issues-$page" ]]; then
+      cat "$FIX/issues-$page"
+    elif [[ "$page" == 1 && ! -e "$FIX/empty" ]]; then
+      printf '[%s]\n' "$(cat "$FIX/issue")"
+    else
+      echo '[]'
+    fi ;;
   "issue edit") ;;
   "pr list") if [[ -e "$FIX/pr" ]]; then cat "$FIX/pr"; else echo '[]'; fi ;;
   "pr create")
