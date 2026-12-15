@@ -1,0 +1,296 @@
+mod activity;
+mod commands;
+
+use crate::{
+    config::Telegram,
+    github::string,
+    process::{clip, run as run_command},
+    service::{Service, STOP},
+};
+use anyhow::{ensure, Context, Result};
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value as V};
+use std::{
+    fmt,
+    fs::OpenOptions,
+    io::Write,
+    process::Command,
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const TOKEN_ENV: &str = "CTOLOOP_TELEGRAM_BOT_TOKEN";
+
+#[derive(Debug)]
+struct ApiError {
+    method: &'static str,
+    code: i64,
+    retry_after: Option<i64>,
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Telegram {} failed (API code {})",
+            self.method, self.code
+        )
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+struct Api {
+    token: String,
+}
+
+impl Api {
+    fn request(&self, method: &'static str, payload: V, timeout: u64) -> Result<V> {
+        let mut body = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(body.as_file_mut(), &payload)?;
+        body.as_file_mut().flush()?;
+        // Pass the token through stdin, away from process arguments and diagnostics.
+        let config = format!(
+            "url = \"https://api.telegram.org/bot{}/{method}\"\n",
+            self.token
+        );
+        let output = run_command(
+            Command::new("curl")
+                .args([
+                    "-q",
+                    "--silent",
+                    "--proto",
+                    "=https",
+                    "--connect-timeout",
+                    "5",
+                    "--config",
+                    "-",
+                    "--header",
+                    "Content-Type: application/json",
+                    "--data-binary",
+                ])
+                .arg(format!("@{}", body.path().display()))
+                .env_remove(TOKEN_ENV),
+            &config,
+            timeout,
+        )?;
+        ensure!(
+            output.code == 0,
+            "Telegram {method} transport failed ({})",
+            output.code
+        );
+        let response: V = serde_json::from_str(&output.text)
+            .map_err(|_| anyhow::anyhow!("Telegram {method} returned invalid JSON"))?;
+        if response["ok"] != true {
+            return Err(ApiError {
+                method,
+                code: response["error_code"].as_i64().unwrap_or_default(),
+                retry_after: response["parameters"]["retry_after"].as_i64(),
+            }
+            .into());
+        }
+        Ok(response["result"].clone())
+    }
+}
+
+struct Bot<'a> {
+    api: Api,
+    id: i64,
+    username: String,
+    service: &'a Service,
+    settings: &'a Telegram,
+}
+
+impl Bot<'_> {
+    fn allowed(&self, id: i64) -> bool {
+        self.settings.allowed_user_ids.contains(&id)
+    }
+
+    fn send(&self, chat: i64, message: &str) -> Result<()> {
+        // Telegram also accepts astral Unicode. Count UTF-16 units conservatively.
+        let mut remaining = 4000;
+        let text: String = message
+            .chars()
+            .take_while(|c| {
+                let units = c.len_utf16();
+                if units > remaining {
+                    return false;
+                }
+                remaining -= units;
+                true
+            })
+            .collect();
+        self.api.request(
+            "sendMessage",
+            json!({"chat_id":chat, "text":text, "link_preview_options":{"is_disabled":true}}),
+            12,
+        )?;
+        Ok(())
+    }
+
+    fn receive(&self, timeout: u64) -> Result<()> {
+        let db = self.service.db.conn()?;
+        // Telegram can choose a new update ID sequence after a week without updates.
+        let mut offset: Option<i64> = db
+            .query_row(
+                "SELECT next_offset FROM telegram_input WHERE bot_id=? AND received_at>=?",
+                params![self.id, Utc::now().timestamp() - 6 * 86400],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut params = json!({"timeout":timeout, "allowed_updates":["message"], "limit":50});
+        if let Some(id) = offset {
+            params["offset"] = json!(id);
+        }
+        let response = self.api.request("getUpdates", params, timeout + 10)?;
+        let mut updates = response
+            .as_array()
+            .context("invalid Telegram updates")?
+            .clone();
+        updates.sort_by_key(|v| v["update_id"].as_i64());
+        for update in updates {
+            if STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            let next = update["update_id"]
+                .as_i64()
+                .and_then(|n| n.checked_add(1))
+                .context("invalid Telegram update ID")?;
+            if offset.is_some_and(|current| next <= current) {
+                continue;
+            }
+            // A retried create or comment could duplicate a remote write.
+            db.execute(
+                "INSERT INTO telegram_input(bot_id, next_offset, received_at)
+                 VALUES(?1, ?2, ?3) ON CONFLICT(bot_id) DO UPDATE
+                 SET next_offset=excluded.next_offset, received_at=excluded.received_at",
+                params![self.id, next, Utc::now().timestamp()],
+            )?;
+            offset = Some(next);
+            if let Err(error) = self.reply(&update["message"]) {
+                eprintln!("telegram reply: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    fn reply(&self, message: &V) -> Result<()> {
+        let Some(sender) = message["from"]["id"].as_i64() else {
+            return Ok(());
+        };
+        if sender <= 0 || message["chat"]["type"] != "private" || message["chat"]["id"] != sender {
+            return Ok(());
+        }
+        let text = string(&message["text"]).trim();
+        let (command, args) = commands::split_word(text);
+        let command = if let Some((command, target)) = command.split_once('@') {
+            if !target.eq_ignore_ascii_case(&self.username) {
+                return Ok(());
+            }
+            command
+        } else {
+            command
+        };
+        if command == "/id" {
+            return self.send(sender, &format!("Telegram ID {sender}"));
+        }
+        if !command.starts_with('/') || !self.allowed(sender) {
+            return Ok(());
+        }
+        let reply = self
+            .command(sender, command, args)
+            .unwrap_or_else(|e| clip(&e.to_string(), 500));
+        self.send(sender, &reply)
+    }
+}
+
+pub fn run(service: &Service, once: bool) -> Result<()> {
+    let settings = service
+        .cfg
+        .telegram
+        .as_ref()
+        .context("missing [telegram] configuration")?;
+    let token = std::env::var(TOKEN_ENV).context("CTOLOOP_TELEGRAM_BOT_TOKEN is unset")?;
+    let (bot_id, key) = token
+        .split_once(':')
+        .context("invalid Telegram bot token format")?;
+    let bot_id: i64 = bot_id
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid Telegram bot ID"))?;
+    ensure!(
+        bot_id > 0
+            && !key.is_empty()
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+        "invalid Telegram bot token format"
+    );
+    let api = Api { token };
+    let identity = api.request("getMe", json!({}), 12)?;
+    let username = string(&identity["username"]).to_owned();
+    ensure!(
+        identity["id"] == bot_id && !username.is_empty(),
+        "invalid Telegram bot identity"
+    );
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(
+            service
+                .db
+                .path
+                .with_file_name(format!("telegram-{bot_id}.lock")),
+        )?;
+    lock.try_lock()
+        .context("Telegram bot is already running for this state directory")?;
+    service
+        .db
+        .conn()?
+        .execute_batch(include_str!("schema.sql"))?;
+    let bot = Bot {
+        api,
+        id: bot_id,
+        username,
+        service,
+        settings,
+    };
+    if once {
+        bot.receive(0)?;
+        bot.poll_activity()?;
+        return bot.deliver_activity();
+    }
+    let interval = Duration::from_secs(settings.issue_poll_seconds);
+    let mut checked = None::<Instant>;
+    while !STOP.load(Ordering::Relaxed) {
+        if let Err(error) = bot.receive(15) {
+            eprintln!("telegram input: {error}");
+            let wait = error
+                .downcast_ref::<ApiError>()
+                .and_then(|e| e.retry_after)
+                .unwrap_or(2);
+            for _ in 0..wait.clamp(1, 900) {
+                if STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        if checked.is_none_or(|t| t.elapsed() >= interval) {
+            checked = Some(Instant::now());
+            if let Err(error) = bot.poll_activity() {
+                eprintln!("telegram issue polling: {error}");
+            }
+        }
+        if let Err(error) = bot.deliver_activity() {
+            eprintln!("telegram notifications: {error}");
+        }
+    }
+    Ok(())
+}

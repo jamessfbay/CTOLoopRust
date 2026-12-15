@@ -2,6 +2,8 @@
 
 **Event-driven, unattended GitHub issue delivery in Rust.** Give an authorized issue the `agent:ready` label. CTOLoopRust answers questions, implements code changes in isolated Git worktrees, runs local checks and opens a pull request. A durable worker follows reviews and merges across restarts. No human needs to keep a terminal open or advance each step.
 
+The optional [Telegram bot](#manage-issues-from-telegram) can read and manage GitHub issues and send private notifications for subscribed repositories.
+
 This is a standalone port of [CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d). It builds a single `ctoloop` executable with bundled SQLite. It requires neither Python nor GitHub Actions. The [example configuration](config.example.toml) enables the durable workflow and independent verification. Auto-merge and production updates are opt-in. A job pauses for input when the worker cannot verify a change or recover safely.
 
 ## How it works
@@ -30,7 +32,7 @@ The watcher sleeps between observations. An external event wakes the matching jo
 
 ## Build and test locally
 
-Use macOS or Linux, Git, Bash, a C compiler and stable Rust with Cargo, rustfmt and Clippy. The test suite creates temporary local Git repositories. Its GitHub and Codex commands are fixtures.
+Use macOS or Linux, Git, Bash, a C compiler and stable Rust with Cargo, rustfmt and Clippy. The test suite creates temporary local Git repositories and uses fixtures for GitHub, Codex and Telegram.
 
 ```sh
 git clone https://github.com/jamessfbay/CTOLoopRust.git
@@ -60,6 +62,45 @@ ctoloop watch
 ```
 
 For background operation, use `./start.sh` and `./stop.sh` or adapt [the systemd unit](systemd/ctoloop-rust.service). Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE` and `CTOLOOP_STOP_TIMEOUT`.
+
+## Manage Issues from Telegram
+
+1. Create a bot and get its token. [BotFather guide](https://core.telegram.org/bots/tutorial#obtain-your-bot-token)
+2. Add the following section to your config. Replace the example ID with your Telegram user ID. To look up your ID, start with `allowed_user_ids = []`, run the bot, and send `/id` in a private chat.
+
+   ```toml
+   [telegram]
+   allowed_user_ids = [123456789]
+   allow_issue_writes = false
+   issue_poll_seconds = 60
+   ```
+
+3. Supply `CTOLOOP_TELEGRAM_BOT_TOKEN` in the bot process environment. Start it with the command below. It runs independently of `ctoloop watch` and uses `curl` and each repository's configured `gh` credentials. Run one polling process per token and use a bot with no active webhook. [Telegram long polling](https://core.telegram.org/bots/api#getupdates)
+
+   ```sh
+   ./target/release/ctoloop --config config.toml telegram
+   ```
+
+4. In a private chat, send `/repos` to confirm the configured repositories, `/issues` to check GitHub access, and `/subscribe` to receive notifications. To enable writes, set `allow_issue_writes = true`, give the GitHub account Issues write access, and restart the bot.
+
+| Telegram command | Action |
+| --- | --- |
+| `/id`, `/help` | Find your Telegram user ID or see the command list |
+| `/repos` | List configured repositories |
+| `/issues closed 2` | List issues by state and page. Defaults to open issues, page 1 |
+| `/issue 42` | Read issue details |
+| `/activity 42 2` | Read page 2 of the issue's GitHub timeline |
+| `/create Title \| Body` | Create an issue |
+| `/comment 42 Text` | Post a comment |
+| `/close 42`, `/reopen 42` | Change issue state |
+| `/label 42 add bug`, `/assign 42 remove octocat` | Manage labels and assignees |
+| `/subscribe`, `/unsubscribe`, `/subscriptions` | Manage private Issue notifications |
+
+Add `--repo owner/repo` before the command's other arguments when multiple repositories are configured. For example, use `/issue --repo owner/repo 42` or `/subscribe --repo owner/repo`. Project commands require an allowlisted user in a private chat.
+
+Subscriptions send summaries of new or changed issues with links. Polling can combine several changes to one issue into a single notification. Use `/activity` for individual timeline entries. Subscriptions, polling cursors and pending notifications persist in `state/runs.sqlite3` beside the config.
+
+`ctoloop telegram --once` processes one batch of pending Telegram commands and issue notifications without waiting for new messages. If a write command loses its reply during a restart, check GitHub before sending the command again.
 
 ## Run and inspect one issue
 

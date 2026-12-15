@@ -4,6 +4,7 @@ use ctoloop_rust::{
     production,
     security::Profile,
     service::{Service, STOP},
+    telegram,
 };
 use std::{path::PathBuf, sync::atomic::Ordering};
 
@@ -106,6 +107,12 @@ enum Action {
     },
     /// Poll GitHub and run active durable workers until stopped.
     Watch,
+    /// Serve the Telegram Issue bot and poll for subscribed Issue changes.
+    Telegram {
+        /// Process one batch of Telegram updates and Issue notifications.
+        #[arg(long)]
+        once: bool,
+    },
     /// Process a bounded number of due jobs, then exit.
     Drain {
         #[arg(long, default_value_t = 20)]
@@ -152,6 +159,13 @@ enum Action {
 }
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
+}
+fn handle_stop_signals() {
+    // Only atomic stores are performed in signal handlers.
+    unsafe {
+        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+    }
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
@@ -215,12 +229,12 @@ fn main() -> Result<()> {
             selection,
         } => ctoloop_rust::auth::login(&s.cfg, list, force, selection)?,
         Action::Watch => {
-            // Only atomic stores are performed in signal handlers.
-            unsafe {
-                libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
-                libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
-            }
+            handle_stop_signals();
             s.watch()?
+        }
+        Action::Telegram { once } => {
+            handle_stop_signals();
+            telegram::run(&s, once)?
         }
         Action::Drain { limit } => {
             ensure!(s.cfg.workflow.durable(), "durable runtime disabled");

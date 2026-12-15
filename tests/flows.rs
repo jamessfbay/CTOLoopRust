@@ -55,7 +55,7 @@ impl Fixture {
         )
         .unwrap();
         fs::create_dir(f.at("bin")).unwrap();
-        for name in ["git", "gh", "codex", "check", "cargo-audit"] {
+        for name in ["git", "gh", "codex", "check", "cargo-audit", "curl"] {
             let dest = f.at("bin").join(name);
             fs::copy(Path::new("tests/fixtures").join(name), &dest).unwrap();
             fs::set_permissions(dest, fs::Permissions::from_mode(0o755)).unwrap();
@@ -939,4 +939,198 @@ fn explicit_issue_requires_ready_label() {
         .status
         .success());
     assert!(f.db.acquire().unwrap().is_none());
+}
+
+fn telegram_update(id: i64, sender: i64, chat: i64, kind: &str, command: &str) -> V {
+    json!({
+        "update_id":id,
+        "message":{"from":{"id":sender},"chat":{"id":chat,"type":kind},"text":command},
+    })
+}
+
+fn telegram_private(id: i64, command: &str) -> V {
+    telegram_update(id, 111, 111, "private", command)
+}
+
+fn telegram_once(f: &Fixture) {
+    let out = f
+        .command()
+        .args(["telegram", "--once"])
+        .env("CTOLOOP_TELEGRAM_BOT_TOKEN", "901:fixture_secret")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("fixture_secret"));
+}
+
+fn telegram_messages(f: &Fixture) -> Vec<V> {
+    f.read("telegram-sent")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn telegram_reads_and_edits_only_configured_issues_from_allowed_private_users() {
+    let f = Fixture::new(
+        "[telegram]\nallowed_user_ids=[111]\nallow_issue_writes=true",
+        "",
+    );
+    f.write(
+        "telegram-issue",
+        r#"{"number":7,"title":"Example title","body":"Example body","state":"open","comments":1}"#,
+    );
+    f.write("telegram-timeline", r#"[{"event":"commented","actor":{"login":"alice"},"body":"A timeline comment","created_at":"2026-01-01T00:00:00Z"}]"#);
+    f.write(
+        "telegram-inbox",
+        &json!([
+            telegram_update(1, 222, 222, "private", "/create Unauthorized"),
+            telegram_update(2, 111, -233, "group", "/comment 7 Ignore this group"),
+            telegram_private(3, "/repos"),
+            telegram_private(4, "/issues --repo org/repo open 2"),
+            telegram_private(5, "/issue@ctoloop_test_bot 7"),
+            telegram_private(6, "/activity 7"),
+            telegram_private(7, "/close 8"),
+            telegram_private(8, "/create New issue | Body text"),
+            telegram_private(9, "/comment 7 中文评论"),
+            telegram_private(10, "/close 7"),
+            telegram_private(11, "/reopen 9"),
+            telegram_private(12, "/label 7 add needs triage"),
+            telegram_private(13, "/assign 7 add alice"),
+            telegram_private(14, "/issue --repo unrelated/repo 7"),
+            telegram_private(15, "/create@different_bot Ignore this bot"),
+        ])
+        .to_string(),
+    );
+    telegram_once(&f);
+    let sent = telegram_messages(&f);
+    assert_eq!(sent.len(), 12);
+    assert!(sent.iter().all(|message| message["chat_id"] == 111));
+    assert!(sent
+        .iter()
+        .any(|message| message["text"].as_str().unwrap().contains("Example body")));
+    assert!(sent.iter().any(|message| message["text"]
+        .as_str()
+        .unwrap()
+        .contains("A timeline comment")));
+    let log = f.read("log");
+    for command in [
+        "page=2",
+        "issue create --title New issue --body Body text",
+        "issue comment 7 --body 中文评论",
+        "issue close 7",
+        "issue reopen 9",
+        "issue edit 7 --add-label needs triage",
+        "issue edit 7 --add-assignee alice",
+    ] {
+        assert!(log.contains(command), "{command} missing from {log}");
+    }
+    for denied in [
+        "Unauthorized",
+        "Ignore this group",
+        "issue close 8",
+        "unrelated/repo",
+        "Ignore this bot",
+    ] {
+        assert!(!log.contains(denied), "{denied} should have been rejected");
+    }
+    telegram_once(&f);
+    assert_eq!(telegram_messages(&f), sent);
+    assert_eq!(f.read("log"), log);
+    assert!(f.read("telegram-requests").contains("\"offset\":16"));
+}
+
+#[test]
+fn telegram_write_permission_is_opt_in() {
+    let f = Fixture::new("[telegram]\nallowed_user_ids=[111]", "");
+    f.write(
+        "telegram-inbox",
+        &json!([
+            telegram_private(1, "/close 7"),
+            telegram_update(2, 222, 222, "private", "/id"),
+        ])
+        .to_string(),
+    );
+    telegram_once(&f);
+    assert!(f.read("log").is_empty());
+    let sent = telegram_messages(&f);
+    assert!(sent[0]["text"].as_str().unwrap().contains("写操作未启用"));
+    assert_eq!(sent[1]["text"], "Telegram ID 222");
+}
+
+#[test]
+fn telegram_activity_retries_notifications_and_deduplicates_issues_across_restarts() {
+    let f = Fixture::new("[telegram]\nallowed_user_ids=[111]", "");
+    f.write(
+        "telegram-inbox",
+        &json!([telegram_private(1, "/subscribe")]).to_string(),
+    );
+    telegram_once(&f);
+    let db = f.db.conn().unwrap();
+    db.execute(
+        "UPDATE telegram_subscriptions SET subscribed_at=subscribed_at-10",
+        [],
+    )
+    .unwrap();
+    let time = |seconds| {
+        (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let mut issue = json!({
+        "number": 7, "title": "New work", "state": "open", "body": "New issue",
+        "created_at": time(-2), "updated_at": time(-2), "comments":0,
+    });
+    f.write(
+        "telegram-changes",
+        &json!([
+            issue,
+            {"number":8,"pull_request":{}},
+            {"number":9,"title":"Old work","created_at":time(-30),"updated_at":time(-30)},
+        ])
+        .to_string(),
+    );
+    f.write("telegram-rate-limit", "");
+    telegram_once(&f);
+    let queued: i64 = db
+        .query_row("SELECT count(*) FROM telegram_outbox", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(queued, 1);
+    assert_eq!(telegram_messages(&f).len(), 1);
+
+    fs::remove_file(f.at("telegram-rate-limit")).unwrap();
+    db.execute("UPDATE telegram_outbox SET retry_at=0", [])
+        .unwrap();
+    telegram_once(&f);
+    telegram_once(&f);
+    let sent = telegram_messages(&f);
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1]["text"].as_str().unwrap().contains("新建 Issue"));
+    assert!(sent[1]["text"].as_str().unwrap().contains("New work"));
+
+    issue["state"] = json!("closed");
+    issue["comments"] = json!(1);
+    issue["labels"] = json!([{"name":"done"}]);
+    f.write("telegram-changes", &json!([issue]).to_string());
+    telegram_once(&f);
+    let sent = telegram_messages(&f);
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2]["text"]
+        .as_str()
+        .unwrap()
+        .contains("已关闭 · 有新评论 · 标签已变化"));
+
+    f.write(
+        "telegram-inbox",
+        &json!([telegram_private(2, "/unsubscribe")]).to_string(),
+    );
+    issue["state"] = json!("open");
+    f.write("telegram-changes", &json!([issue]).to_string());
+    telegram_once(&f);
+    let sent = telegram_messages(&f);
+    assert_eq!(sent.len(), 4);
+    assert!(sent[3]["text"].as_str().unwrap().contains("已取消"));
 }

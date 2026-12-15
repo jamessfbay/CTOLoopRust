@@ -10,3 +10,4 @@ pub mod production;
 pub mod queue;
 pub mod security;
 pub mod service;
+pub mod telegram;

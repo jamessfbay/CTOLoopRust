@@ -12,6 +12,12 @@ observe_checks = false
 poll_seconds = 60
 max_parallel_repositories = 2
 
+# Optional. Run `ctoloop telegram` with CTOLOOP_TELEGRAM_BOT_TOKEN in its environment.
+# [telegram]
+# allowed_user_ids = []       # Send /id to your bot to find your Telegram user ID.
+# allow_issue_writes = false  # Enable create, comment, close, reopen, label and assign.
+# issue_poll_seconds = 60
+
 [[repositories]]
 repository = "your-org/your-repo"
 path = "state/repositories/your-org/your-repo"

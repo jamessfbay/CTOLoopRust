@@ -35,6 +35,7 @@ impl Repo {
     fn base_command(&self, exe: &str, path: &Path) -> Command {
         let mut c = Command::new(exe);
         c.current_dir(path)
+            .env_remove(crate::telegram::TOKEN_ENV)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GIT_TERMINAL_PROMPT", "0");
         if !self.github.auth_config_dir.is_empty() {
@@ -106,21 +107,39 @@ impl Repo {
         Ok(v)
     }
     pub fn ready_issues(&self, page: u64, page_size: usize) -> Result<Vec<V>> {
-        let v = self.query(&[
-            "api",
-            &format!("repos/{}/issues", self.repository),
-            "--method",
-            "GET",
-            "-f",
-            "state=open",
-            "-f",
-            &format!("labels={}", self.github.ready_label),
-            "-F",
-            &format!("page={page}"),
-            "-F",
-            &format!("per_page={page_size}"),
-        ])?;
-        v.as_array().cloned().context("expected issue list")
+        self.issue_page(
+            "",
+            page,
+            page_size,
+            &["state=open", &format!("labels={}", self.github.ready_label)],
+        )
+    }
+    pub(crate) fn issue_resource(&self, number: i64) -> Result<V> {
+        let issue = self.query(&["api", &format!("repos/{}/issues/{number}", self.repository)])?;
+        ensure!(
+            issue["number"] == number && issue.get("pull_request").is_none(),
+            "expected an issue"
+        );
+        Ok(issue)
+    }
+    pub(crate) fn issue_page(
+        &self,
+        suffix: &str,
+        page: u64,
+        page_size: usize,
+        fields: &[&str],
+    ) -> Result<Vec<V>> {
+        let endpoint = format!("repos/{}/issues{suffix}", self.repository);
+        let page = format!("page={page}");
+        let page_size = format!("per_page={page_size}");
+        let mut args = vec![
+            "api", &endpoint, "--method", "GET", "-F", &page, "-F", &page_size,
+        ];
+        for field in fields {
+            args.extend(["-f", field]);
+        }
+        let v = self.query(&args)?;
+        v.as_array().cloned().context("expected issue data")
     }
     pub fn labels(&self, n: i64, add: &str, remove: &[&str]) -> Result<()> {
         let number = n.to_string();

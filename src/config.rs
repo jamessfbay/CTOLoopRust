@@ -423,7 +423,26 @@ pub struct Config {
     pub codex: Codex,
     pub gstack: Gstack,
     pub security_audit: Audit,
+    pub telegram: Option<Telegram>,
     pub repositories: Vec<Repo>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct Telegram {
+    pub allowed_user_ids: Vec<i64>,
+    pub allow_issue_writes: bool,
+    pub issue_poll_seconds: u64,
+}
+
+impl Default for Telegram {
+    fn default() -> Self {
+        Self {
+            allowed_user_ids: vec![],
+            allow_issue_writes: false,
+            issue_poll_seconds: 60,
+        }
+    }
 }
 
 impl Workflow {
@@ -744,6 +763,13 @@ impl Config {
                     || !w.production.verify_after_update
                     || !r.health_checks.is_empty(),
                 "health checks required"
+            );
+        }
+        if let Some(t) = &c.telegram {
+            ensure!(
+                t.allowed_user_ids.iter().all(|id| *id > 0)
+                    && (10..=86400).contains(&t.issue_poll_seconds),
+                "invalid Telegram user IDs or issue polling interval"
             );
         }
         Ok(c)

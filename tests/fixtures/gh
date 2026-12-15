@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+[[ -z "${CTOLOOP_TELEGRAM_BOT_TOKEN+x}" ]]
 echo "$*" >> "$FIX/log"
 case "$1 $2" in
   "api user") echo test-user ;;
@@ -10,6 +11,10 @@ case "$1 $2" in
     page=1
     for arg in "$@"; do
       if [[ "$arg" == page=* ]]; then page="${arg#page=}"; fi
+      if [[ "$arg" == since=* ]]; then
+        if [[ -f "$FIX/telegram-changes" ]]; then cat "$FIX/telegram-changes"; else echo '[]'; fi
+        exit
+      fi
     done
     if [[ -f "$FIX/issues-$page" ]]; then
       cat "$FIX/issues-$page"
@@ -18,7 +23,12 @@ case "$1 $2" in
     else
       echo '[]'
     fi ;;
-  "issue edit") ;;
+  "api repos/org/repo/issues/7") cat "$FIX/telegram-issue" ;;
+  "api repos/org/repo/issues/7/timeline") cat "$FIX/telegram-timeline" ;;
+  "api repos/org/repo/issues/8") echo '{"number":8,"pull_request":{}}' ;;
+  "api repos/org/repo/issues/9") echo '{"number":9,"state":"closed"}' ;;
+  "issue create") echo 'https://github.com/org/repo/issues/52' ;;
+  "issue edit"|"issue close"|"issue reopen") ;;
   "pr list") if [[ -e "$FIX/pr" ]]; then cat "$FIX/pr"; else echo '[]'; fi ;;
   "pr create")
     if [[ -e "$FIX/hold" ]]; then
