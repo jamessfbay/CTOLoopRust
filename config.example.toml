@@ -163,6 +163,12 @@ verify_after_update = false
 enabled = false
 issue_label = "security:audit"
 default_profile = "standard"
+state_root = "state/security-audits"
+publish_issue_summary = true
+# Apply the Cloudflare supply-chain checklist to tracked npm lockfiles.
+# cloudflare_supply_chain = true
+# Optional operator-installed Cloudflare validators for security-audit-import.
+# skill_root = "~/.codex/skills/security-audit"
 # Optional path to an operator-maintained RustSec checkout.
 # advisory_db = "~/.cargo/advisory-db"
 

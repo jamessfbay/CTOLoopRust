@@ -329,10 +329,15 @@ impl ContextRun<'_> {
     pub fn deploy(&self, url: &str) -> Result<Outcome> {
         let r = self.repo;
         let data = self.job.map_or(&V::Null, |j| &j.data);
-        if self.job.is_some()
-            && (!self.cfg.workflow.production.durable_update || data["policy"] != policy(*self))
-        {
-            return Err(pause("production policy changed"));
+        if self.job.is_some() {
+            let production = &self.cfg.workflow.production;
+            if !production.durable_update
+                || (data["policy"] != policy(*self)
+                    && data["policy"]
+                        != crate::legacy::production(r, production.verify_after_update))
+            {
+                return Err(pause("production policy changed"));
+            }
         }
         let registered: bool = self.db.conn()?.query_row(
             "SELECT EXISTS(

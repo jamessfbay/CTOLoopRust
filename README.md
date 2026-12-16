@@ -61,7 +61,7 @@ ctoloop bootstrap
 ctoloop watch
 ```
 
-For background operation, use `./start.sh` and `./stop.sh` or adapt [the systemd unit](systemd/ctoloop-rust.service). Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE` and `CTOLOOP_STOP_TIMEOUT`.
+For background operation, use `./start.sh` and `./stop.sh` or adapt the supplied systemd unit. Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE` and `CTOLOOP_STOP_TIMEOUT`. If no PID file exists, `stop.sh` checks the systemd unit named by `CTOLOOP_SYSTEMD_UNIT`, which defaults to `ctoloop-rust.service`. [Systemd unit](systemd/ctoloop-rust.service)
 
 ## Manage Issues from Telegram
 
@@ -140,6 +140,7 @@ ctoloop workflow-status --id pr:org/repo:8
 - **Local gates.** Configure validation as named argv arrays. Governed delivery freezes the commands, checks path ownership, records receipts against each candidate tree and reruns validation on the integrated tree. Protect validator sources with `frozen_paths`. The verifier runs separately in read-only mode.
 - **Optional planning.** Enable `workflow.blueprint` for dependency-ordered tasks with owned paths. Lean can check the dependency order. Enable `workflow.compete` for independent candidates selected by a numeric score or blind review. A scoring command must print exactly one line such as `SCORE: 12.5`. Enable `workflow.looper` for replanning after failed attempts.
 - **Costs and reuse.** Set call, token and time limits in `workflow.budget`. Zero means unlimited. A token limit serializes model candidates and missing usage pauses the job. `workflow.knowledge` reuses selected outcomes from the same repository and playbook. Optional gstack guidance comes from local skill files.
+- **gstack fallback.** When `fallback_to_codex` is enabled, a failed gstack PR review or CI diagnosis retries with plain Codex. Implementation stages run in separate worktrees and CTOLoop only integrates completed stages. A stage that needs user input pauses delivery. The native `cso` gate still applies before publication when configured.
 - **Recovery.** SQLite transactions coordinate workers. Leases expire after a crash. Heartbeats renew ownership, while a separate stall timer tracks progress. Allow enough time for your slowest stage. Git tree and commit IDs let a retry check an existing branch or PR. Keep the checkout and its Git objects available while jobs are active.
 - **PR status.** The watcher keeps the locally accepted commit SHA as its baseline. A different head stays in `head_changed` while the PR is open. With no production target, a merged PR is recorded as `pr-merged` in run history.
 - **Production.** A configured production target enables synchronization after merge. Use a dedicated clean checkout for fast-forward updates or a separate checkout to copy tracked files. The copy validates the destination layout and stages the tracked files before updating live paths. Untracked paths that collide with a file-to-directory or directory-to-file change stop the copy. Keep production commands idempotent. Enable `durable_update` for checkpoints and `verify_after_update` for health checks. A failed health check does not roll back files.
@@ -149,7 +150,7 @@ ctoloop workflow-status --id pr:org/repo:8
 
 Start with a new state directory or stop the old worker and back up its SQLite database before testing a copy. The database lives in `state/runs.sqlite3` beside the config. Relative checkout and worktree paths resolve from the working directory. Use absolute paths for services. The CLI accepts legacy single-repository TOML and multi-repository TOML.
 
-History, evidence and watcher events have been exercised across both implementations. Finish active deliveries and deployments on their original worker when possible. Different policy fingerprints or missing Git objects can pause an in-flight migration. Keep one writer implementation per installation.
+History, evidence and watcher events have been exercised across both implementations. Rust can resume accepted tasks and production checkpoints from Python CTOLoop at `fb59ecc` when the saved policy matches the current configuration and the Git objects are available. A policy mismatch pauses recovery before publication or deployment. Keep one writer per installation. [Migration checks](ACCEPTANCE.md)
 
 ## Local security checks
 
@@ -157,16 +158,43 @@ History, evidence and watcher events have been exercised across both implementat
 ctoloop security-audit --revision HEAD --profile standard --json
 ```
 
-The command checks committed content. It reports credential file paths and private-key markers with filenames only. The `standard` profile also checks a tracked root `Cargo.lock` against published RustSec advisories. Install `cargo-audit` and maintain a local [RustSec advisory database](https://rustsec.org/) checkout for dependency checks. The command uses `security_audit.advisory_db` or defaults to `~/.cargo/advisory-db`. Reports identify the database snapshot. Refresh it separately on a trusted host.
+The command checks committed content. It reports credential file paths and private-key markers without including the matched contents. It confirms private-key matches against Git blobs and verifies that advisory package names and versions appear in the pinned lockfile. Install `cargo-audit` and maintain a local RustSec checkout for dependency checks. The command uses `security_audit.advisory_db` or defaults to `~/.cargo/advisory-db`. Reports identify the database snapshot. [RustSec](https://rustsec.org/)
 
 - `quick` checks credential paths and private-key markers.
-- `standard` adds the RustSec check. Known vulnerabilities fail the command and advisory warnings appear in the report.
+- `standard` adds RustSec and checks whether tracked root Cargo settings enable HTTP debug logging. Known vulnerabilities and enabled debug logging fail the command. Advisory warnings appear in the report. [Cargo HTTP configuration](https://doc.rust-lang.org/cargo/reference/config.html#httpdebug)
 - `deep` also treats RustSec warnings as findings.
 - `--scope PATH` repeats for literal repository-relative paths. Include `Cargo.lock` explicitly to cover it in a scoped check. A whole-repository check with a root `Cargo.toml` reports a missing tracked lockfile as a finding.
-- `--issue NUMBER --publish` posts an aggregate summary. Detailed results stay in local output.
+- `--issue NUMBER --publish` posts an aggregate summary. Detailed results stay on the host.
 
-Enable `security_audit.enabled` to route an authorized issue with both `agent:ready` and `security:audit` to the local checks. The worker checks the fetched base branch and saves the report to `ctoloop evidence --run-id RUN_ID`. Append `"cso"` to `gstack.implementation_skills` and enable gstack to apply the `standard` checks to each final commit before it is pushed. Findings or an incomplete dependency check pause publication.
+Successful scans save `coverage-ledger.json`, `findings.json`, `run-metadata.json` and `REPORT.md` under `security_audit.state_root`, which defaults to `state/security-audits` beside the config. The ledger lists the checks that ran and any exclusions.
 
-These Rust checks cover credential paths, private-key markers and known advisories for packages in a root Rust lockfile. Migration coverage excludes the upstream Cloudflare and gstack agent audit workflows. It also excludes other dependency ecosystems and source vulnerability analysis.
+Enable `security_audit.enabled` to route an authorized issue with both `agent:ready` and `security:audit` to the local checks. The worker scans the fetched base branch, records the artifact path in `ctoloop evidence --run-id RUN_ID`, and posts an aggregate summary to the issue. Set `publish_issue_summary = false` to keep audit results local.
+
+Append `"cso"` to `gstack.implementation_skills` and enable gstack to apply the `standard` checks to each final commit before it is pushed. Findings or an incomplete dependency check pause publication.
+
+The native audit uses fixed static checks and a root Rust lockfile. Its artifacts use a separate schema from the upstream Cloudflare audit and cover the rules listed above.
+
+### Run Cloudflare supply-chain checks
+
+Use the repository skill `$cloudflare-static-audit` in Codex or run the checks directly through the CLI. This mode applies selected Cloudflare supply-chain controls to committed npm lockfiles and shrinkwrap files. It reports dependency downloads over HTTP, missing integrity metadata on recorded HTTP(S) URLs and Git dependencies without a pinned commit. The report includes the lockfile and package entry. [Cloudflare supply-chain guidance](https://github.com/cloudflare/security-audit-skill/blob/main/skills/security-audit/SUPPLY-CHAIN-AND-RELEASE.md)
+
+```sh
+ctoloop security-audit --profile quick --cloudflare-supply-chain --json
+```
+
+Set `security_audit.cloudflare_supply_chain = true` to include these checks in configured audits, including Issue-triggered runs. The coverage ledger lists the number of npm lockfiles checked in the selected Git scope.
+
+### Import Cloudflare audit reports
+
+Use `security-audit-import` to add an existing Cloudflare run to CTOLoop history. The import reads the seven artifacts produced by Python CTOLoop. It checks the recorded commit against the local Git checkout and runs the original findings and coverage validators. Install Node.js and set `security_audit.skill_root` to a trusted Cloudflare skill installation when it differs from `~/.codex/skills/security-audit`. [Python CTOLoop artifact contract](https://github.com/jamessfbay/CTOLoop/blob/fb59ecced00bec7996be5ace5524c97229a3938d/src/ctoloop/security_audit.py#L22-L31)
+
+```sh
+ctoloop security-audit-import --directory ./archived-audit/run-1 --repository org/repo --revision HEAD --profile standard --json
+ctoloop evidence --run-id 42
+```
+
+Use the run ID returned by the import with `evidence`. Use `--revision` to select an older commit when needed. Pass `--issue NUMBER` to associate the import with an issue in local history. Re-importing the same bundle for the same repository and issue reuses the run ID.
+
+History preserves the source run's complete or incomplete status. SQLite stores the commit, profile, bundle digest and counts by verdict and coverage status. The original bundle remains the source for detailed findings. Validation checks the artifact schema and repository revision.
 
 [MIT license](LICENSE)

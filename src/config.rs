@@ -402,6 +402,10 @@ pub struct Audit {
     pub issue_label: String,
     pub default_profile: crate::security::Profile,
     pub advisory_db: Option<PathBuf>,
+    pub skill_root: Option<String>,
+    pub state_root: String,
+    pub publish_issue_summary: bool,
+    pub cloudflare_supply_chain: bool,
 }
 impl Default for Audit {
     fn default() -> Self {
@@ -410,6 +414,10 @@ impl Default for Audit {
             issue_label: "security:audit".into(),
             default_profile: Default::default(),
             advisory_db: None,
+            skill_root: None,
+            state_root: "state/security-audits".into(),
+            publish_issue_summary: true,
+            cloudflare_supply_chain: false,
         }
     }
 }
@@ -644,6 +652,15 @@ impl Config {
         c.scheduler.max_parallel_repositories = c.scheduler.max_parallel_repositories.max(1);
         absolute(&mut c.gstack.skill_root, root)?;
         absolute(&mut c.gstack.state_root, root)?;
+        ensure!(
+            !c.security_audit.state_root.is_empty(),
+            "empty security audit state root"
+        );
+        absolute(&mut c.security_audit.state_root, root)?;
+        if let Some(path) = &mut c.security_audit.skill_root {
+            ensure!(!path.is_empty(), "empty security audit skill root");
+            absolute(path, root)?;
+        }
         if let Some(path) = &mut c.security_audit.advisory_db {
             let mut resolved = path
                 .to_str()

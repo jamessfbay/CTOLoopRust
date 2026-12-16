@@ -275,8 +275,8 @@ impl ContextRun<'_> {
         if data["governed"] == true && !w.governed() {
             return Err(pause("governance was disabled"));
         }
-        if label(issue, &self.cfg.security_audit.issue_label) {
-            return self.audit_issue(data);
+        if label(issue, &self.cfg.security_audit.issue_label) || data["audit_started"] == true {
+            return self.audit_issue(issue, data);
         }
         if self.job.is_some() && data["commit_sha"].is_string() {
             return self.publish(issue, branch, string(&data["commit_sha"]), data, false);
@@ -504,12 +504,9 @@ impl ContextRun<'_> {
         ensure!(issue > 0, "invalid issue number");
         origin(self.repo.cwd(), self.repo)?;
         self.authorize(&self.repo.issue(issue)?)?;
-        self.repo.comment(issue, &format!(
-            "Local security checks completed for `{}`. Profile `{:?}`, {} paths checked and {} findings. Dependency check {}. Details are available in the local report.",
-            report.revision, report.profile, report.paths_checked, report.findings.len(), report.dependencies
-        ))
+        self.repo.comment(issue, &report.summary())
     }
-    fn audit_issue(&self, data: &V) -> Result<Outcome> {
+    fn audit_issue(&self, issue: &V, data: &V) -> Result<Outcome> {
         let audit = &self.cfg.security_audit;
         if !audit.enabled {
             return Err(pause("security-audit issue routing is disabled"));
@@ -520,33 +517,74 @@ impl ContextRun<'_> {
         let r = self.repo;
         origin(r.cwd(), r)?;
         self.fence()?;
-        r.remote(r.cwd(), &["fetch", "origin", &r.base_branch])?;
-        let report = self
-            .audit_revision(
-                &format!("origin/{}", r.base_branch),
-                audit.default_profile,
-                &[],
-            )
-            .map_err(pause)?;
+        let checkpoint =
+            if data["audit_summary"].is_object() {
+                data["audit_summary"].clone()
+            } else if let Some(saved) =
+                self.db.entries(self.run_id)?.into_iter().rev().find(|e| {
+                    e["phase"] == "security-audit" && e["data"]["audit_summary"].is_object()
+                })
+            {
+                saved["data"]["audit_summary"].clone()
+            } else {
+                self.save("audit-started", json!({"audit_started":true}))?;
+                r.remote(r.cwd(), &["fetch", "origin", &r.base_branch])?;
+                let mut report = self
+                    .audit_revision(
+                        &format!("origin/{}", r.base_branch),
+                        audit.default_profile,
+                        &[],
+                    )
+                    .map_err(pause)?;
+                self.fence()?;
+                report.persist(Path::new(&audit.state_root), &r.repository)?;
+                let status = if report.passed() {
+                    "audit-completed"
+                } else {
+                    "audit-findings"
+                };
+                let checkpoint =
+                    json!({"status":status,"revision":report.revision,"body":report.summary()});
+                let mut evidence = serde_json::to_value(&report)?;
+                evidence["audit_summary"] = checkpoint.clone();
+                self.db
+                    .record(self.run_id, "", "security-audit", evidence)?;
+                checkpoint
+            };
+        if !data["audit_summary"].is_object() {
+            self.save("audit-reported", json!({"audit_summary":checkpoint}))?;
+        }
+        let revision = checkpoint["revision"]
+            .as_str()
+            .context("missing audit revision")?;
+        let status = checkpoint["status"]
+            .as_str()
+            .context("missing audit status")?;
+        if audit.publish_issue_summary {
+            // GitHub may accept a comment even when the client loses its response.
+            let marker = format!("<!-- ctoloop-audit:{} -->", self.run_id);
+            let body = format!("{}\n\n{marker}", string(&checkpoint["body"]));
+            let comments = crate::github::list(&issue["comments"]);
+            let already_posted = if comments.iter().any(|v| v["body"] == body) {
+                let login = r.gh(&["api", "user", "--jq", ".login"])?;
+                comments
+                    .iter()
+                    .any(|v| v["body"] == body && v["author"]["login"] == login)
+            } else {
+                false
+            };
+            if !already_posted {
+                self.fence()?;
+                r.comment(self.issue, &body)?;
+            }
+        }
         self.fence()?;
-        self.db.record(
-            self.run_id,
-            "",
-            "security-audit",
-            serde_json::to_value(&report)?,
-        )?;
-        let status = if report.passed() {
-            "audit-completed"
-        } else {
-            "audit-findings"
-        };
-        // Keep individual findings and paths in local evidence.
-        self.db.finish(self.run_id, status, &report.revision)?;
         r.labels(
             self.issue,
             "",
             &[&r.github.ready_label, &r.github.working_label],
         )?;
+        self.db.finish(self.run_id, status, revision)?;
         Ok(Outcome::Done(status.into()))
     }
     fn cleanup_issue(&self, job: &Job) -> Result<Outcome> {

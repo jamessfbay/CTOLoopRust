@@ -90,6 +90,9 @@ enum Action {
         revision: String,
         #[arg(long)]
         scope: Vec<String>,
+        /// Apply the Cloudflare supply-chain checklist to tracked npm lockfiles.
+        #[arg(long)]
+        cloudflare_supply_chain: bool,
         /// Legacy agent invocation limit. This command does not invoke an agent.
         #[arg(long, hide = true)]
         budget: Option<u64>,
@@ -97,6 +100,25 @@ enum Action {
         issue: Option<i64>,
         #[arg(long)]
         publish: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and register an existing Cloudflare audit report bundle.
+    SecurityAuditImport {
+        /// Directory containing the original Cloudflare audit artifacts.
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        repository: Option<String>,
+        /// Expected Git commit or ref in the configured checkout.
+        #[arg(long, default_value = "HEAD")]
+        revision: String,
+        /// Expected audit profile, if one was selected outside CTOLoopRust.
+        #[arg(long)]
+        profile: Option<Profile>,
+        /// Associate the import with a GitHub Issue number in local history.
+        #[arg(long)]
+        issue: Option<i64>,
         #[arg(long)]
         json: bool,
     },
@@ -276,6 +298,7 @@ fn main() -> Result<()> {
             profile,
             revision,
             scope,
+            cloudflare_supply_chain,
             budget,
             issue,
             publish,
@@ -287,10 +310,18 @@ fn main() -> Result<()> {
             );
             ensure!(!publish || issue.is_some(), "--publish requires --issue");
             let context = s.context(s.cfg.repo(repository.as_deref())?);
-            let report = context.audit_revision(
+            let mut audit = s.cfg.security_audit.clone();
+            audit.cloudflare_supply_chain |= cloudflare_supply_chain;
+            let mut report = ctoloop_rust::security::scan(
+                context.repo.cwd(),
                 &revision,
-                profile.unwrap_or(s.cfg.security_audit.default_profile),
+                &audit,
+                profile.unwrap_or(audit.default_profile),
                 &scope,
+            )?;
+            report.persist(
+                std::path::Path::new(&s.cfg.security_audit.state_root),
+                &context.repo.repository,
             )?;
             println!(
                 "{}",
@@ -304,6 +335,34 @@ fn main() -> Result<()> {
                 context.publish_audit_summary(issue.unwrap(), &report)?;
             }
             ensure!(report.passed(), "security checks reported findings");
+        }
+        Action::SecurityAuditImport {
+            directory,
+            repository,
+            revision,
+            profile,
+            issue,
+            json,
+        } => {
+            let repo = s.cfg.repo(repository.as_deref())?;
+            let summary = ctoloop_rust::security::cloudflare::inspect(
+                repo,
+                &s.cfg.security_audit,
+                &directory,
+                &revision,
+                profile,
+            )?;
+            let id = summary.record(&s.db, issue)?;
+            println!(
+                "{}",
+                if json {
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"run_id":id,"summary":summary}),
+                    )?
+                } else {
+                    summary.text(id)
+                }
+            );
         }
     }
     Ok(())

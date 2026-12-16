@@ -28,6 +28,8 @@ The comparison used [CTOLoop at fb59ecc](https://github.com/jamessfbay/CTOLoop/c
 - Ran the original five authentication and four script tests in a temporary directory against the Rust launchers. The update tests used the new release executable path. All nine passed.
 - Ran the Rust doctor with local Git and GitHub fixtures and the actual bundled Codex CLI for help and login status. No model request was made.
 
+The later migration check used the original Python runtime to write interrupted delivery and deployment jobs into temporary databases. Rust resumed the accepted delivery tree, ran the final validation and published to a local Git remote without calling the agent again. It also resumed a deployment at the health-check stage without rerunning the completed build command. Changing the configured health command caused recovery to pause before running it.
+
 ## Boundaries
 
 The tests use temporary production directories and local test doubles for external services. They do not establish behavior with live issue delivery, model availability, a real PR merge, remote image downloads, systemd, Lean or production infrastructure. Long waits were tested by advancing stored deadlines. There was no multi-day soak test. The original Python suite and this suite have different coverage.
@@ -38,4 +40,10 @@ The subsequent security update adds seven flow tests, bringing the native total 
 
 A separate run used `cargo-audit` 0.22.1 and RustSec snapshot `9af89d8`. The original lockfile matched [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) in bundled SQLite. After updating `libsqlite3-sys` from 0.30.1 to 0.39.1, the check matched zero known vulnerabilities across 136 locked packages. The [chrono maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) remains visible as a warning in the standard profile.
 
-The checks exercise known Rust advisories and selected credential rules. Coverage excludes the upstream Cloudflare and gstack agent audit workflows, discovery of new vulnerabilities and deployment testing.
+The native checks exercise known Rust advisories and selected credential rules. Their coverage excludes agent audit execution, discovery of new vulnerabilities and deployment testing.
+
+The expanded local checks also cover tracked Cargo HTTP debug settings, corroborate RustSec package coordinates against the committed lockfile, and save a coverage ledger and redacted findings. The flow tests exercise losing the response to a posted Issue summary and recovering without posting a duplicate.
+
+The Cloudflare import flow tests exercise revision matching, incomplete reports, unsafe artifact files, validator errors and idempotent registration. A separate run used the installed Cloudflare validators to accept a synthetic seven-file bundle and reject a changed canonical coverage ID. Only aggregate metadata was recorded in SQLite.
+
+The direct Cloudflare supply-chain checks run against committed npm lockfiles. The tests exercise modern lockfiles and nested version 1 shrinkwrap files, check that local edits do not change results for the selected commit, and verify that reports redact dependency URLs. A smoke run on CTOLoopRust recorded that its selected commit contained no npm lockfiles.

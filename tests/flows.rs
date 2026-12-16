@@ -494,6 +494,62 @@ fn gstack_missing_guidance_records_fallback() {
     assert_eq!(result, "codex");
 }
 #[test]
+fn gstack_failure_retries_plain_review_and_discards_partial_stage_edits() {
+    let f = Fixture::new(
+        "[gstack]\nenabled=true\nskill_root='skills'\nimplementation_skills=['review']",
+        "",
+    );
+    fs::create_dir_all(f.at("skills/gstack-review")).unwrap();
+    f.write("skills/gstack-review/SKILL.md", "Review only");
+    f.write("gstack-fails", "");
+    assert!(f
+        .run(&["review-pr", "--pr", "8", "--json"])
+        .contains("approve"));
+    let connection = f.db.conn().unwrap();
+    let results = connection.prepare(
+        "SELECT backend || ':' || status FROM execution_results WHERE task_name='review' ORDER BY id",
+    ).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(results, ["gstack:failed", "codex:completed"]);
+    let delivery = f.publish();
+    let revision = delivery["payload"]["commit_sha"].as_str().unwrap();
+    assert_eq!(
+        git(&f.at("remote.git"), &["show", &format!("{revision}:score")]).unwrap(),
+        "1"
+    );
+    assert!(!git(
+        &f.at("remote.git"),
+        &["ls-tree", "-r", "--name-only", revision]
+    )
+    .unwrap()
+    .contains("failed-stage-file"));
+    assert!(f
+        .run(&[
+            "history",
+            "--run-id",
+            &delivery["payload"]["run_id"].to_string()
+        ])
+        .contains("fallback"));
+}
+
+#[test]
+fn gstack_needs_input_still_pauses_with_fallback_enabled() {
+    let f = Fixture::new(
+        "[gstack]\nenabled=true\nskill_root='skills'\nimplementation_skills=['review']",
+        "",
+    );
+    fs::create_dir_all(f.at("skills/gstack-review")).unwrap();
+    f.write("skills/gstack-review/SKILL.md", "Review only");
+    f.write("gstack-input", "");
+    f.go();
+    f.expect(JOB, "needs_input");
+    assert!(f.status(JOB)["last_error"]
+        .as_str()
+        .unwrap()
+        .contains("Product decision"));
+    assert!(!f.at("pr").exists());
+}
+#[test]
 fn reports_never_publish_by_default() {
     let f = Fixture::new("", "");
     assert!(f
@@ -632,7 +688,7 @@ fn audit_rejects_an_unmatched_scope() {
 }
 
 #[test]
-fn audit_issue_records_report_without_coding_or_publication() {
+fn audit_issue_records_artifacts_and_posts_summary_without_coding() {
     let f = Fixture::new("[security_audit]\nenabled=true", "");
     let mut issue: V = serde_json::from_str(&f.read("issue")).unwrap();
     issue["labels"]
@@ -646,12 +702,288 @@ fn audit_issue_records_report_without_coding_or_publication() {
         f.db.report(f.status(JOB)["payload"]["run_id"].as_i64().unwrap())
             .unwrap();
     assert_eq!(report["entries"][0]["phase"], "security-audit");
+    let data = &report["entries"][0]["data"];
+    let artifacts = Path::new(data["artifacts"].as_str().unwrap());
+    let coverage: V =
+        serde_json::from_slice(&fs::read(artifacts.join("coverage-ledger.json")).unwrap()).unwrap();
+    assert_eq!(coverage["revision"], data["revision"]);
+    assert!(artifacts.join("findings.json").is_file());
+    assert!(artifacts.join("REPORT.md").is_file());
     assert!(!f.read("log").contains("pr create"));
-    assert!(!f.read("log").contains("issue comment"));
+    assert!(f.read("log").contains("Local security checks completed"));
     assert!(f.read("model").is_empty());
 }
 
+#[test]
+fn audit_recovers_a_posted_summary_after_a_lost_response() {
+    let f = Fixture::new("[security_audit]\nenabled=true", "");
+    let mut issue: V = serde_json::from_str(&f.read("issue")).unwrap();
+    issue["labels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"security:audit"}));
+    f.write("issue", &issue.to_string());
+    f.write("lose-audit-comment-response", "");
+    f.go();
+    f.expect(JOB, "pending");
+    let state = f.status(JOB);
+    let id = state["payload"]["run_id"].as_i64().unwrap();
+    let body = state["payload"]["audit_summary"]["body"].as_str().unwrap();
+    issue["comments"] = json!([{"author":{"login":"test-user"},"body":format!("{body}\n\n<!-- ctoloop-audit:{id} -->")}]);
+    f.write("issue", &issue.to_string());
+    f.wake();
+    f.tick();
+    f.expect(JOB, "completed");
+    assert_eq!(
+        f.read("log")
+            .matches("Local security checks completed")
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.db.report(id).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn static_audit_reports_committed_diagnostic_logging_in_a_scoped_config() {
+    let f = Fixture::new("", "");
+    fs::create_dir(f.at("repo/.cargo")).unwrap();
+    f.write("repo/.cargo/config.toml", "[http]\ndebug = true\n");
+    commit_all(&f, false);
+    f.write("repo/.cargo/config.toml", "[http]\ndebug = false\n");
+    let out = f
+        .command()
+        .args(["security-audit", "--scope", ".cargo/", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let result: V = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["findings"][0]["rule"], "cargo-http-debug-enabled");
+    assert_eq!(result["coverage"][2]["paths_checked"], 1);
+}
+
+#[test]
+fn cloudflare_supply_chain_checks_committed_dependencies_without_printing_urls() {
+    let f = Fixture::new("", "");
+    fs::create_dir(f.at("repo/web")).unwrap();
+    let path = "repo/web/package-lock.json";
+    f.write(path, &json!({
+        "lockfileVersion":3,
+        "packages":{
+            "":{},
+            "node_modules/http-download":{"resolved":"http://registry.invalid/pkg.tgz?note=fixture-only"},
+            "node_modules/git-dependency":{"resolved":"git+https://git.invalid/org/repo.git#main"},
+            "node_modules/pinned":{"resolved":format!("git+https://git.invalid/org/repo.git#{}", "a".repeat(40))},
+            "node_modules/integrity-present":{"resolved":"https://registry.invalid/pkg.tgz","integrity":"sha512-recorded"},
+            "node_modules/linked":{"link":true,"resolved":"packages/linked"},
+        }
+    }).to_string());
+    commit_all(&f, false);
+    f.write(
+        path,
+        &json!({"lockfileVersion":3,"packages":{}}).to_string(),
+    );
+    let args = [
+        "security-audit",
+        "--profile",
+        "quick",
+        "--scope",
+        "web/",
+        "--json",
+    ];
+    assert!(f.run(&args).contains("\"findings\": []"));
+    let out = f
+        .command()
+        .args(args)
+        .arg("--cloudflare-supply-chain")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let output = String::from_utf8(out.stdout).unwrap();
+    assert!(!output.contains("registry.invalid") && !output.contains("fixture-only"));
+    let report: V = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), 3);
+    assert_eq!(report["coverage"][4]["paths_checked"], 1);
+    assert_eq!(report["coverage"][4]["findings"], 3);
+    for rule in [
+        "npm-dependency-uses-http",
+        "npm-dependency-missing-integrity",
+        "npm-git-dependency-not-pinned",
+    ] {
+        assert!(report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == rule));
+    }
+    assert!(!f.at("model").exists());
+    assert!(!f.at("log").exists());
+}
+
+#[test]
+fn cloudflare_supply_chain_reads_nested_legacy_shrinkwrap_dependencies() {
+    let f = Fixture::new("[security_audit]\ncloudflare_supply_chain=true", "");
+    f.write(
+        "repo/npm-shrinkwrap.json",
+        &json!({
+            "lockfileVersion":1,
+            "dependencies":{
+                "local":{"version":"file:packages/local","dependencies":{
+                    "registry":{"version":"1.0.0","resolved":"https://registry.invalid/archive.tgz"}
+                }}
+            }
+        })
+        .to_string(),
+    );
+    commit_all(&f, false);
+    let out = f
+        .command()
+        .args(["security-audit", "--profile", "quick", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let report: V = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["findings"][0]["package"],
+        "node_modules/local/node_modules/registry"
+    );
+    assert_eq!(
+        report["findings"][0]["rule"],
+        "npm-dependency-missing-integrity"
+    );
+}
+
+fn cloudflare_bundle(f: &Fixture, metadata: V) {
+    fs::create_dir(f.at("cloudflare-run")).unwrap();
+    fs::create_dir(f.at("cloudflare-skill")).unwrap();
+    f.write("cloudflare-run/run-metadata.json", &metadata.to_string());
+    f.write(
+        "cloudflare-run/coverage-ledger.json",
+        r#"[{"status":"covered"},{"status":"deferred"}]"#,
+    );
+    f.write(
+        "cloudflare-run/findings.json",
+        r#"[{"verdict":"confirmed","description":"local-only review notes"},{"verdict":"needs_validation"}]"#,
+    );
+    for artifact in [
+        "architecture.md",
+        "REPORT.md",
+        "FINDINGS-DETAIL.md",
+        "NEEDS-VALIDATION.md",
+    ] {
+        f.write(
+            &format!("cloudflare-run/{artifact}"),
+            "local-only review notes",
+        );
+    }
+    for file in [
+        "validate-coverage-ledger.cjs",
+        "validate-findings.cjs",
+        "report-schema.json",
+    ] {
+        f.write(&format!("cloudflare-skill/{file}"), "{}");
+    }
+    f.write(
+        "bin/node",
+        r#"#!/usr/bin/env bash
+set -eu
+[[ -z "${GH_TOKEN+x}" && -z "${NODE_OPTIONS+x}" ]]
+case "${1##*/}:${2##*/}" in
+  validate-coverage-ledger.cjs:coverage-ledger.json|validate-findings.cjs:findings.json) ;;
+  *) exit 2 ;;
+esac
+[[ -f "$1" && -f "$2" && -f "${1%/*}/report-schema.json" ]]
+[[ "$PWD" == "${2%/*}" ]]
+if [[ -s "$2" && "$(cat "$2")" != invalid ]]; then exit 0; fi
+echo "local-only validator details" >&2
+exit 3
+"#,
+    );
+    fs::set_permissions(f.at("bin/node"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn cloudflare_import_records_validated_aggregate_evidence_once() {
+    let f = Fixture::new("[security_audit]\nskill_root='cloudflare-skill'", "");
+    let sha = git(&f.at("repo"), &["rev-parse", "HEAD"]).unwrap();
+    cloudflare_bundle(
+        &f,
+        json!({
+            "target":"/deleted-snapshot", "repository":"org/repo", "source_ref":sha,
+            "profile":"standard", "run_status":"complete",
+        }),
+    );
+    let args = [
+        "security-audit-import",
+        "--directory",
+        "cloudflare-run",
+        "--issue",
+        "7",
+        "--json",
+    ];
+    let import = f.run(&args);
+    assert!(!import.contains("local-only"));
+    let summary: V = serde_json::from_str(&import).unwrap();
+    let run_id = summary["run_id"].as_i64().unwrap();
+    assert_eq!(summary["summary"]["source_ref"], sha);
+    assert_eq!(summary["summary"]["findings"]["confirmed"], 1);
+    assert_eq!(summary["summary"]["findings"]["needs_validation"], 1);
+    assert_eq!(summary["summary"]["coverage"]["deferred"], 1);
+    assert_eq!(summary["summary"]["artifact_schema_validated"], true);
+    assert_eq!(f.run(&args), import);
+    let evidence = f.run(&["evidence", "--run-id", &run_id.to_string()]);
+    assert!(evidence.contains("cloudflare-audit-import"));
+    assert!(!evidence.contains("local-only"));
+    assert!(f.run(&["history"]).contains("\taudit-imported\t"));
+    assert!(!f.at("model").exists());
+    assert!(!f.at("log").exists());
+}
+
+#[test]
+fn cloudflare_import_rejects_wrong_revisions_unsafe_files_and_invalid_artifacts() {
+    let f = Fixture::new("[security_audit]\nskill_root='cloudflare-skill'", "");
+    let sha = git(&f.at("repo"), &["rev-parse", "HEAD"]).unwrap();
+    let mut metadata = json!({
+        "target":"/deleted-snapshot", "source_ref":"other-commit",
+        "profile":"standard", "run_status":"incomplete", "incomplete_reason":"local-only review notes",
+    });
+    cloudflare_bundle(&f, metadata.clone());
+    let rejects = |message: &str| {
+        let out = f
+            .command()
+            .args(["security-audit-import", "--directory", "cloudflare-run"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains("local-only"));
+        assert!(f.run(&["history"]).is_empty());
+    };
+    rejects("source_ref differs");
+    metadata["source_ref"] = json!(sha);
+    f.write("cloudflare-run/run-metadata.json", &metadata.to_string());
+    fs::rename(f.at("cloudflare-run/REPORT.md"), f.at("other-report")).unwrap();
+    std::os::unix::fs::symlink(f.at("other-report"), f.at("cloudflare-run/REPORT.md")).unwrap();
+    rejects("could not open REPORT.md as a regular file");
+    fs::remove_file(f.at("cloudflare-run/REPORT.md")).unwrap();
+    fs::rename(f.at("other-report"), f.at("cloudflare-run/REPORT.md")).unwrap();
+    f.write("cloudflare-run/findings.json", "invalid");
+    rejects("Cloudflare validation failed for findings.json");
+    f.write("cloudflare-run/findings.json", "[]");
+    f.run(&["security-audit-import", "--directory", "cloudflare-run"]);
+    assert!(f
+        .run(&["history"])
+        .contains("\taudit-imported-incomplete\t"));
+}
+
 const CSO: &str = "[gstack]\nenabled=true\nimplementation_skills=['cso']";
+const TEST_LOCK: &str = "version = 4\n[[package]]\nname = \"fixture\"\nversion = \"0.0.0\"\n";
 
 #[test]
 fn cso_records_a_clean_report_and_permits_publication() {
@@ -673,7 +1005,7 @@ fn cso_records_a_clean_report_and_permits_publication() {
 #[test]
 fn cso_blocks_push_if_the_dependency_check_reports_an_advisory() {
     let f = Fixture::new(&format!("{CSO}\n[security_audit]\nadvisory_db='repo'"), "");
-    f.write("repo/Cargo.lock", "version = 4");
+    f.write("repo/Cargo.lock", TEST_LOCK);
     commit_all(&f, true);
     f.write("rustsec-finding", "");
     f.go();
@@ -698,7 +1030,7 @@ fn cso_blocks_push_if_the_dependency_check_reports_an_advisory() {
 #[test]
 fn cso_pauses_when_the_dependency_report_is_unavailable() {
     let f = Fixture::new(&format!("{CSO}\n[security_audit]\nadvisory_db='repo'"), "");
-    f.write("repo/Cargo.lock", "version = 4");
+    f.write("repo/Cargo.lock", TEST_LOCK);
     commit_all(&f, true);
     f.write("rustsec-error", "");
     f.go();
@@ -708,6 +1040,22 @@ fn cso_pauses_when_the_dependency_report_is_unavailable() {
         .unwrap()
         .contains("complete JSON report"));
     assert!(!f.at("pr").exists());
+}
+
+#[test]
+fn audit_rejects_advisory_for_a_package_absent_from_the_lockfile() {
+    let f = Fixture::new("[security_audit]\nadvisory_db='repo'", "");
+    f.write("repo/Cargo.lock", TEST_LOCK);
+    commit_all(&f, false);
+    f.write("rustsec-finding", "");
+    f.write("rustsec-wrong-package", "");
+    let out = f
+        .command()
+        .args(["security-audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("package absent from Cargo.lock"));
 }
 macro_rules! stops{($($name:ident:$file:literal,$options:literal;)+)=>{$(#[test]fn $name(){let f=Fixture::new($options,"");f.write($file,"");f.go();f.expect(JOB,"needs_input");assert!(!f.at("pr").exists());assert!(f.read("log").contains("CTOLoop stopped"));})+}}
 stops! {
@@ -801,6 +1149,32 @@ fn script_watch_starts_once_and_stops() {
     assert!(first.contains("Started") && second.contains("Already running"));
     assert!(!f.at("state/ctoloop.pid").exists());
     assert!(f.read("log").contains("api repos/org/repo/issues"));
+}
+
+#[test]
+fn stop_script_uses_the_configured_systemd_unit_without_a_pid_file() {
+    let f = Fixture::new("", "");
+    fs::copy("stop.sh", f.at("stop.sh")).unwrap();
+    f.write(
+        "bin/systemctl",
+        "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$FIX/systemd-calls\"\n",
+    );
+    fs::set_permissions(f.at("bin/systemctl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let out = f
+        .program("bash")
+        .arg("stop.sh")
+        .env("CTOLOOP_SYSTEMD_UNIT", "custom-ctoloop.service")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        f.read("systemd-calls"),
+        "is-active --quiet -- custom-ctoloop.service\nstop -- custom-ctoloop.service\n"
+    );
 }
 #[test]
 fn script_auth_lists_repositories_without_login() {

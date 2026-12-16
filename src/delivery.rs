@@ -270,7 +270,7 @@ pub fn snapshot(p: &Path, head: &str) -> Result<String> {
     git(p, &["add", "--all"])?;
     git(p, &["write-tree"])
 }
-fn restore(p: &Path, tree: &str) -> Result<()> {
+pub(crate) fn restore(p: &Path, tree: &str) -> Result<()> {
     git(
         p,
         &[
@@ -352,6 +352,7 @@ struct Delivery<'a> {
     triage: &'a V,
     base: String,
     policy: String,
+    python_policy: String,
     checks: Vec<Check>,
     criteria: Vec<String>,
     images: Vec<PathBuf>,
@@ -361,6 +362,9 @@ struct Delivery<'a> {
     root: &'a Path,
 }
 impl Delivery<'_> {
+    fn matches_policy(&self, evidence: &V) -> bool {
+        evidence["policy"] == self.policy || evidence["policy"] == self.python_policy
+    }
     fn event(&self, id: &str, phase: &str, mut data: V) -> Result<()> {
         let w = &self.ctx.cfg.workflow;
         let k = &w.knowledge;
@@ -386,14 +390,18 @@ impl Delivery<'_> {
     fn tasks(&self) -> Result<Vec<Item>> {
         let w = &self.ctx.cfg.workflow;
         let previous = self.prior("", "blueprint");
-        let items = if let Some(data) = previous.last() {
-            if data["policy"] != self.policy {
-                return Err(pause("issue, base or policy changed during recovery"));
-            }
-            serde_json::from_value(data["items"].clone()).map_err(pause)?
-        } else if w.enabled && w.blueprint.enabled {
-            let v=self.ctx.ask(self.root,"blueprint","Decompose the request into a DAG. Use literal repository relative paths, short alphanumeric IDs, and named oracles. Tasks sharing paths must be ordered by dependencies.",json!({"issue":self.issue,"criteria":self.criteria,"oracles":self.checks.iter().map(|v|&v.name).collect::<Vec<_>>(),"limits":w.blueprint,"lessons":self.lessons}))?;
-            serde_json::from_value(v["items"].clone()).map_err(pause)?
+        let saved = previous.last();
+        if saved.is_some_and(|data| !self.matches_policy(data)) {
+            return Err(pause("issue, base or policy changed during recovery"));
+        }
+        let items = if w.enabled && w.blueprint.enabled {
+            let raw = if let Some(data) = saved {
+                data["items"].clone()
+            } else {
+                let v=self.ctx.ask(self.root,"blueprint","Decompose the request into a DAG. Use literal repository relative paths, short alphanumeric IDs, and named oracles. Tasks sharing paths must be ordered by dependencies.",json!({"issue":self.issue,"criteria":self.criteria,"oracles":self.checks.iter().map(|v|&v.name).collect::<Vec<_>>(),"limits":w.blueprint,"lessons":self.lessons}))?;
+                v["items"].clone()
+            };
+            serde_json::from_value(raw).map_err(pause)?
         } else {
             vec![Item {
                 id: "issue".into(),
@@ -760,7 +768,7 @@ impl Delivery<'_> {
         let mut winner_score = None;
         for (i, item) in tasks.iter().enumerate() {
             if let Some(saved) = self.prior(&item.id, "accepted").last() {
-                if saved["parent"] != tip || saved["policy"] != self.policy {
+                if saved["parent"] != tip || !self.matches_policy(saved) {
                     return Err(pause("checkpoint mismatch"));
                 }
                 tip = string(&saved["tip"]).into();
@@ -842,6 +850,7 @@ pub fn deliver(ctx: ContextRun, issue: &V, triage: &V, root: &Path) -> Result<St
         .to_string(),
     );
     let history = ctx.db.entries(ctx.run_id)?;
+    let python_policy = crate::legacy::delivery(ctx, &base, issue, triage, &criteria, &checks);
     let knowledge = &ctx.cfg.workflow.knowledge;
     let lessons = if ctx.cfg.workflow.enabled && knowledge.enabled {
         ctx.db
@@ -870,6 +879,7 @@ pub fn deliver(ctx: ContextRun, issue: &V, triage: &V, root: &Path) -> Result<St
         triage,
         base,
         policy,
+        python_policy,
         checks,
         criteria,
         images,

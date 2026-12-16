@@ -1,6 +1,7 @@
 use crate::{
     config::{Config, Repo},
     db::{now, pause, Db},
+    delivery::{restore, snapshot, Worktree},
     github::{list, string},
     process::{clean, clip, hash, run, tail},
     queue::Job,
@@ -13,6 +14,17 @@ use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
 };
+
+#[derive(Debug)]
+struct ModelFailure(String);
+
+impl std::fmt::Display for ModelFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ModelFailure {}
 
 pub static CONTRACTS: LazyLock<V> = LazyLock::new(|| {
     serde_json::from_str(include_str!("contracts.json")).expect("built-in contracts")
@@ -120,20 +132,31 @@ impl ContextRun<'_> {
         let mut loaded = Vec::new();
         for s in skills {
             let body = self.skill(s)?;
-            if !body.is_empty() {
-                loaded.push(s.as_str());
-                guide.push_str(&body);
-                guide.push('\n');
+            if body.is_empty() {
+                return self.model(cwd, task, instructions, data, &[], &[]);
             }
+            loaded.push(s.as_str());
+            guide.push_str(&body);
+            guide.push('\n');
         }
-        self.model(
+        if loaded.is_empty() {
+            return self.model(cwd, task, instructions, data, &[], &[]);
+        }
+        let result = self.model(
             cwd,
             task,
             &format!("{instructions}\nOptional local review guidance:\n{guide}"),
-            data,
+            data.clone(),
             &[],
             &loaded,
-        )
+        );
+        match result {
+            Err(err) if gs.fallback_to_codex && err.is::<ModelFailure>() => {
+                self.decision("fallback", &err.to_string(), "codex")?;
+                self.model(cwd, task, instructions, data, &[], &[])
+            }
+            other => other,
+        }
     }
     pub fn implement(&self, cwd: &Path, data: V, images: &[PathBuf]) -> Result<()> {
         let task="Implement only the assigned task. Inspect relevant files and test the change. Leave edits in the worktree. Do not weaken tests, edit protected paths or change deployment controls.";
@@ -149,14 +172,35 @@ impl ContextRun<'_> {
                 if skill.is_empty() {
                     continue;
                 }
-                let stage=self.model(cwd,"stage",&format!("Review and refine this implementation using {s}. Stay within task scope.\n{skill}"),data.clone(),&[], &[s])?;
-                if stage["status"] == "needs_input" {
-                    return Err(pause(string(&stage["summary"])));
+                let instructions = format!("Review and refine this implementation using {s}. Stay within task scope.\n{skill}");
+                if gs.fallback_to_codex {
+                    let head = crate::process::git(cwd, &["rev-parse", "HEAD"])?;
+                    let baseline = snapshot(cwd, &head)?;
+                    // An incomplete stage may have written files before it failed.
+                    let worktree = Worktree::new(*self, &head)?;
+                    restore(&worktree.path, &baseline)?;
+                    match self.gstack_stage(&worktree.path, s, &instructions, data.clone()) {
+                        Ok(()) => restore(cwd, &snapshot(&worktree.path, &head)?)?,
+                        Err(err) if err.is::<ModelFailure>() => {
+                            self.decision("fallback", &err.to_string(), "codex")?;
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    self.gstack_stage(cwd, s, &instructions, data.clone())?;
                 }
-                ensure!(stage["status"] == "completed", "gstack stage {s} failed");
             }
         }
         Ok(())
+    }
+    fn gstack_stage(&self, cwd: &Path, skill: &str, instructions: &str, data: V) -> Result<()> {
+        let stage = self.model(cwd, "stage", instructions, data, &[], &[skill])?;
+        match string(&stage["status"]) {
+            "completed" => Ok(()),
+            "needs_input" => Err(pause(string(&stage["summary"]))),
+            _ => Err(ModelFailure(format!("gstack stage {skill} failed")).into()),
+        }
     }
     fn model(
         &self,
@@ -209,7 +253,8 @@ impl ContextRun<'_> {
             let home = Path::new(&gs.state_root)
                 .join(self.repo.repository.replace('/', "-"))
                 .join(format!("{task}-{}", rand::random::<u64>()));
-            fs::create_dir_all(&home)?;
+            fs::create_dir_all(&home)
+                .map_err(|e| ModelFailure(format!("could not prepare gstack state: {e}")))?;
             cmd.env("GSTACK_HOME", home).env(
                 "OPENCLAW_SESSION",
                 format!("ctoloop-{}", rand::random::<u64>()),
@@ -244,7 +289,7 @@ impl ContextRun<'_> {
             self.db.account(self.run_id, used.unwrap_or_default())?;
             self.budget(false)?;
         }
-        let res = output?;
+        let res = output.map_err(|e| ModelFailure(format!("{task} could not run: {e}")))?;
         let body = if task == "implementation" {
             None
         } else {
@@ -277,11 +322,13 @@ impl ContextRun<'_> {
                 now()
             ],
         )?;
-        ensure!(
-            ok,
-            "{task} did not return a valid result (exit {})",
-            res.code
-        );
+        if !ok {
+            return Err(ModelFailure(format!(
+                "{task} did not return a valid result (exit {})",
+                res.code
+            ))
+            .into());
+        }
         Ok(body.unwrap_or(V::Null))
     }
     pub fn report(

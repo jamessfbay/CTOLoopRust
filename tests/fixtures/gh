@@ -5,7 +5,9 @@ echo "$*" >> "$FIX/log"
 case "$1 $2" in
   "api user") echo test-user ;;
   "repo clone") mkdir -p "$4/.git";;
-  "auth login"|"label create"|"pr merge"|"pr comment"|"issue comment") ;;
+  "auth login"|"label create"|"pr merge"|"pr comment") ;;
+  "issue comment")
+    if [[ -e "$FIX/lose-audit-comment-response" && "$5" == *"ctoloop-audit:"* ]]; then exit 4; fi ;;
   "issue view") cat "$FIX/issue" ;;
   "api repos/org/repo/issues")
     page=1

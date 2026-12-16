@@ -19,6 +19,14 @@ done
 prompt="$(cat)"
 task="$(printf '%s' "$prompt" | head -1 | cut -d' ' -f3 | tr -d '.')"
 echo "$task $sandbox $PWD" >> "$FIX/model"
+if [[ -n "${GSTACK_HOME:-}" && -f "$FIX/gstack-fails" ]]; then
+  if [[ "$task" == stage ]]; then
+    echo discard > failed-stage-file
+    echo discard > score
+  fi
+  echo '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":1}}'
+  exit 19
+fi
 if [[ -n "$out" ]]; then test -s "$schema"; fi
 case "$task" in
  triage)
@@ -53,7 +61,11 @@ case "$task" in
  replan) echo '{"strategy":"different approach","evidence":"check exit"}' > "$out" ;;
  stage)
    test -d "$GSTACK_HOME"
-   echo '{"status":"completed","summary":"ok","findings":[],"tests":[],"changed_files":[]}' > "$out" ;;
+   if [[ -f "$FIX/gstack-input" ]]; then
+     echo '{"status":"needs_input","summary":"Product decision","findings":[],"tests":[],"changed_files":[]}' > "$out"
+   else
+     echo '{"status":"completed","summary":"ok","findings":[],"tests":[],"changed_files":[]}' > "$out"
+   fi ;;
  review) echo '{"verdict":"approve","summary":"ok","findings":[]}' > "$out" ;;
  diagnosis) echo '{"classification":"code_failure","summary":"failed test","root_causes":[],"evidence":[],"recommended_actions":[],"suspected_files":[]}' > "$out" ;;
  *) exit 21 ;;

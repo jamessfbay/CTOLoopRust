@@ -2,13 +2,15 @@
 set -euo pipefail
 [[ "$*" == "audit --no-fetch --json --file - --db "* ]]
 [[ ! -e Cargo.lock ]]
-[[ "$(cat)" == "version = 4" ]]
+[[ "$(cat)" == $'version = 4\n[[package]]\nname = "fixture"\nversion = "0.0.0"' ]]
 if [[ -e "$FIX/rustsec-error" ]]; then
   exit 2
 fi
 settings='{"ignore":[],"target_arch":[],"target_os":[],"severity":null}'
 if [[ -e "$FIX/rustsec-finding" ]]; then
-  printf '{"lockfile":{"dependency-count":1},"settings":%s,"vulnerabilities":{"count":1,"found":true,"list":[{"advisory":{"id":"RUSTSEC-0000-0000"},"package":{"name":"fixture","version":"0.0.0"}}]},"warnings":{}}\n' "$settings"
+  package=fixture
+  [[ ! -e "$FIX/rustsec-wrong-package" ]] || package=untracked
+  printf '{"lockfile":{"dependency-count":1},"settings":%s,"vulnerabilities":{"count":1,"found":true,"list":[{"advisory":{"id":"RUSTSEC-0000-0000"},"package":{"name":"%s","version":"0.0.0"}}]},"warnings":{}}\n' "$settings" "$package"
   exit 1
 fi
-printf '{"lockfile":{"dependency-count":0},"settings":%s,"vulnerabilities":{"count":0,"found":false,"list":[]},"warnings":{}}\n' "$settings"
+printf '{"lockfile":{"dependency-count":1},"settings":%s,"vulnerabilities":{"count":0,"found":false,"list":[]},"warnings":{}}\n' "$settings"

@@ -5,6 +5,7 @@ pub mod db;
 pub mod delivery;
 pub mod github;
 pub mod images;
+mod legacy;
 pub mod process;
 pub mod production;
 pub mod queue;
