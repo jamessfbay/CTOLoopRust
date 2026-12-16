@@ -65,6 +65,9 @@ enum Action {
         publish: bool,
         #[arg(long)]
         json: bool,
+        /// Check newly introduced npm lockfile findings using Cloudflare's supply-chain rules.
+        #[arg(long)]
+        cloudflare_supply_chain: bool,
     },
     /// Read existing failed-run logs without starting any CI job.
     DiagnoseCi {
@@ -220,14 +223,14 @@ fn main() -> Result<()> {
             repository,
             publish,
             json,
+            cloudflare_supply_chain,
         } => println!(
             "{}",
-            s.context(s.cfg.repo(repository.as_deref())?).report(
-                Some(pr),
-                None,
-                true,
+            s.context(s.cfg.repo(repository.as_deref())?).review_pr(
+                pr,
                 publish,
-                json
+                json,
+                cloudflare_supply_chain
             )?
         ),
         Action::DiagnoseCi {

@@ -5,6 +5,7 @@ use crate::{
     github::{list, string},
     process::{clean, clip, hash, run, tail},
     queue::Job,
+    security::pr::Snapshot,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
@@ -339,22 +340,60 @@ impl ContextRun<'_> {
         publish: bool,
         as_json: bool,
     ) -> Result<String> {
+        self.build_report(pr, run, review, publish, as_json, false)
+    }
+
+    pub fn review_pr(
+        &self,
+        pr: i64,
+        publish: bool,
+        as_json: bool,
+        cloudflare_supply_chain: bool,
+    ) -> Result<String> {
+        self.build_report(
+            Some(pr),
+            None,
+            true,
+            publish,
+            as_json,
+            cloudflare_supply_chain,
+        )
+    }
+
+    fn build_report(
+        &self,
+        pr: Option<i64>,
+        run: Option<i64>,
+        review: bool,
+        publish: bool,
+        as_json: bool,
+        cloudflare_supply_chain: bool,
+    ) -> Result<String> {
         ensure!(!publish || pr.is_some(), "--publish requires --pr");
         let r = self.repo;
+        let fields = if cloudflare_supply_chain {
+            "number,title,body,url,author,baseRefName,baseRefOid,headRefName,headRefOid"
+        } else {
+            "number,title,body,url,author,baseRefName,headRefName,headRefOid"
+        };
         let info = if let Some(n) = pr {
-            r.query(&[
-                "pr",
-                "view",
-                &n.to_string(),
-                "--json",
-                "number,title,body,url,author,baseRefName,headRefName,headRefOid",
-            ])?
+            r.query(&["pr", "view", &n.to_string(), "--json", fields])?
         } else {
             V::Null
         };
-        let result = if review {
+        let mut supply_chain = None;
+        let mut snapshot = None;
+        let mut result = if review {
             let n = pr.context("PR required")?;
-            let diff = r.gh(&["pr", "diff", &n.to_string()])?;
+            let diff = if cloudflare_supply_chain {
+                let pinned = Snapshot::from_pr(&info, n)?;
+                let (diff, report) = pinned.inspect(r, n)?;
+                supply_chain = Some(report);
+                snapshot = Some(pinned);
+                diff
+            } else {
+                r.gh(&["pr", "diff", &n.to_string()])?
+            };
             self.ask(r.cwd(),"review","Review the PR for correctness and regression risks. Return concrete findings and an evidence-based verdict.",json!({"pr":info,"diff":clip(&diff,85000)}))?
         } else {
             let fields = "databaseId,name,displayTitle,conclusion,status,url,headSha";
@@ -386,6 +425,15 @@ impl ContextRun<'_> {
             string(&result[if review { "verdict" } else { "classification" }]),
             string(&result["summary"])
         );
+        if let Some(audit) = &supply_chain {
+            md.push_str(&format!(
+                "\nCloudflare npm supply-chain checks found {} new issue(s) in {} changed lockfile(s) between `{}` and `{}`.\n",
+                audit.findings.len(),
+                audit.lockfiles_checked,
+                audit.merge_base,
+                audit.head_sha
+            ));
+        }
         for k in [
             "findings",
             "root_causes",
@@ -403,13 +451,39 @@ impl ContextRun<'_> {
             }
         }
         if publish {
+            let number = pr.context("PR required")?;
+            if let Some(pinned) = snapshot {
+                let updated = r.query(&[
+                    "pr",
+                    "view",
+                    &number.to_string(),
+                    "--json",
+                    "number,baseRefName,baseRefOid,headRefOid",
+                ])?;
+                ensure!(
+                    Snapshot::from_pr(&updated, number)? == pinned,
+                    "PR base or head changed during review; retry before publishing"
+                );
+            }
             r.gh(&[
                 "pr",
                 "comment",
-                &pr.unwrap().to_string(),
+                &number.to_string(),
                 "--body",
                 &clip(&md, 60000),
             ])?;
+        }
+        if let Some(audit) = supply_chain {
+            if as_json {
+                result["cloudflare_supply_chain"] = serde_json::to_value(audit)?;
+            } else {
+                for finding in audit.findings {
+                    md.push_str(&format!("\n- {} in {:?}", finding.rule, finding.location));
+                    if let Some(package) = finding.package {
+                        md.push_str(&format!(" ({package})"));
+                    }
+                }
+            }
         }
         Ok(if as_json {
             serde_json::to_string_pretty(&result)?

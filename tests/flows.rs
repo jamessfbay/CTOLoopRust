@@ -618,6 +618,83 @@ fn commit_all(f: &Fixture, push: bool) {
 }
 
 #[test]
+fn pr_supply_chain_reports_only_new_findings_from_pinned_changes() {
+    let f = Fixture::new("", "");
+    let checkout = f.at("repo");
+    let old = json!({
+        "lockfileVersion": 3,
+        "packages": {"node_modules/old": {"resolved": "http://example.invalid/old.tgz"}}
+    });
+    f.write("repo/package-lock.json", &old.to_string());
+    f.write("repo/npm-shrinkwrap.json", &old.to_string());
+    commit_all(&f, false);
+    let common = git(&checkout, &["rev-parse", "HEAD"]).unwrap();
+    git(&checkout, &["branch", "topic"]).unwrap();
+    f.write("repo/package-lock.json", "invalid lockfile on base only");
+    commit_all(&f, true);
+    let base = git(&checkout, &["rev-parse", "HEAD"]).unwrap();
+    git(&checkout, &["checkout", "topic"]).unwrap();
+    let mut new = old;
+    new["packages"]["node_modules/new"] = json!({"resolved": "https://example.invalid/new.tgz"});
+    f.write("repo/package-lock.json", &new.to_string());
+    fs::create_dir(f.at("repo/nested")).unwrap();
+    fs::rename(
+        f.at("repo/npm-shrinkwrap.json"),
+        f.at("repo/nested/npm-shrinkwrap.json"),
+    )
+    .unwrap();
+    commit_all(&f, false);
+    let head = git(&checkout, &["rev-parse", "HEAD"]).unwrap();
+    git(&checkout, &["push", "origin", "HEAD:refs/pull/8/head"]).unwrap();
+    let pr = json!({"number":8,"baseRefName":"main","baseRefOid":base,"headRefOid":head});
+    f.write("lifecycle", &pr.to_string());
+    f.write("repo/package-lock.json", "uncommitted local work");
+    let args = ["review-pr", "--pr", "8", "--cloudflare-supply-chain"];
+    let result: V = serde_json::from_str(&f.run(&[args.as_slice(), &["--json"]].concat())).unwrap();
+    assert_eq!(result["verdict"], "approve");
+    assert_eq!(
+        result["cloudflare_supply_chain"],
+        json!({
+            "merge_base": common,
+            "head_sha": head,
+            "lockfiles_checked": 2,
+            "findings": [{
+                "rule": "npm-dependency-missing-integrity",
+                "location": "package-lock.json",
+                "package": "node_modules/new",
+                "version": null
+            }]
+        })
+    );
+    assert_eq!(f.read("repo/package-lock.json"), "uncommitted local work");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert!(!f.read("log").contains("pr diff"));
+    assert!(!f.read("log").contains("pr comment"));
+
+    let published = f.run(&[args.as_slice(), &["--publish"]].concat());
+    assert!(published.contains("npm-dependency-missing-integrity"));
+    let log = f.read("log");
+    assert_eq!(log.matches("pr comment").count(), 1);
+    assert!(log.contains("checks found 1 new issue(s) in 2 changed lockfile(s)"));
+    assert!(!log.contains("example.invalid"));
+
+    let mut updated = pr;
+    updated["headRefOid"] = json!(base);
+    f.write("updated-pr", &updated.to_string());
+    let failure = f.command().args(args).arg("--publish").output().unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("changed during review"));
+    assert_eq!(f.read("log").matches("pr comment").count(), 1);
+
+    f.write("lifecycle", &updated.to_string());
+    let before = f.read("model");
+    let failure = f.command().args(args).output().unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("changed during fetch"));
+    assert_eq!(f.read("model"), before);
+}
+
+#[test]
 fn audit_reads_selected_commit_and_redacts_key_material() {
     let f = Fixture::new("", "");
     f.write(

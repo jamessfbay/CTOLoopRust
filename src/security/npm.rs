@@ -37,6 +37,12 @@ struct LegacyLockfile {
     dependencies: BTreeMap<String, LegacyDependency>,
 }
 
+pub(super) fn is_lockfile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.eq_ignore_ascii_case("package-lock.json")
+        || name.eq_ignore_ascii_case("npm-shrinkwrap.json")
+}
+
 pub(super) fn scan(
     checkout: &Path,
     lockfiles: &[(&str, &str)],
@@ -44,27 +50,11 @@ pub(super) fn scan(
 ) -> Result<Coverage> {
     let before = findings.len();
     for &(path, blob) in lockfiles {
-        let content = git(checkout, &["cat-file", "blob", blob])?;
-        let lock: Lockfile = serde_json::from_str(&content)
-            .map_err(|_| anyhow::anyhow!("invalid tracked npm lockfile at {path:?}"))?;
-        match lock.lockfile_version {
-            1 => {
-                let legacy: LegacyLockfile = serde_json::from_str(&content)
-                    .map_err(|_| anyhow::anyhow!("invalid tracked npm lockfile at {path:?}"))?;
-                check_legacy(path, "", &legacy.dependencies, findings);
-            }
-            2 | 3 => {
-                for (entry, package) in lock
-                    .packages
-                    .with_context(|| format!("npm packages map missing at {path:?}"))?
-                {
-                    if !entry.is_empty() {
-                        check_dependency(path, &entry, &package, findings);
-                    }
-                }
-            }
-            _ => bail!("unsupported npm lockfile version at {path:?}"),
-        }
+        findings.extend(
+            scan_lockfile(checkout, path, blob)?
+                .into_iter()
+                .map(|(entry, rule)| finding(path, entry, rule)),
+        );
     }
     Ok(Coverage {
         check: "Cloudflare supply-chain controls for npm lockfiles",
@@ -78,20 +68,84 @@ pub(super) fn scan(
     })
 }
 
-fn check_legacy(
+type Match = (String, &'static str);
+
+pub(super) fn added_findings(
+    checkout: &Path,
     path: &str,
-    parent: &str,
-    packages: &BTreeMap<String, LegacyDependency>,
-    findings: &mut Vec<Finding>,
-) {
-    for (name, package) in packages {
-        let entry = format!("{parent}node_modules/{name}");
-        check_dependency(path, &entry, &package.entry, findings);
-        check_legacy(path, &format!("{entry}/"), &package.dependencies, findings);
+    blob: &str,
+    baseline: Option<(&str, &str)>,
+) -> Result<Vec<Finding>> {
+    let mut previous = BTreeMap::new();
+    if let Some((old_path, old_blob)) = baseline {
+        for matched in scan_lockfile(checkout, old_path, old_blob)? {
+            *previous.entry(matched).or_insert(0) += 1;
+        }
+    }
+    let mut findings = Vec::new();
+    for matched in scan_lockfile(checkout, path, blob)? {
+        if let Some(count) = previous.get_mut(&matched).filter(|count| **count > 0) {
+            *count -= 1;
+        } else {
+            let (entry, rule) = matched;
+            findings.push(finding(path, entry, rule));
+        }
+    }
+    Ok(findings)
+}
+
+fn scan_lockfile(checkout: &Path, path: &str, blob: &str) -> Result<Vec<Match>> {
+    let content = git(checkout, &["cat-file", "blob", blob])?;
+    let lock: Lockfile = serde_json::from_str(&content)
+        .map_err(|_| anyhow::anyhow!("invalid tracked npm lockfile at {path:?}"))?;
+    let mut matches = Vec::new();
+    match lock.lockfile_version {
+        1 => {
+            let legacy: LegacyLockfile = serde_json::from_str(&content)
+                .map_err(|_| anyhow::anyhow!("invalid tracked npm lockfile at {path:?}"))?;
+            check_legacy("", &legacy.dependencies, &mut matches);
+        }
+        2 | 3 => {
+            for (entry, package) in lock
+                .packages
+                .with_context(|| format!("npm packages map missing at {path:?}"))?
+            {
+                if !entry.is_empty() {
+                    check_dependency(&entry, &package, &mut matches);
+                }
+            }
+        }
+        _ => bail!("unsupported npm lockfile version at {path:?}"),
+    }
+    Ok(matches)
+}
+
+fn finding(path: &str, entry: String, rule: &'static str) -> Finding {
+    let safe_name = entry.len() <= 240
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@/_-.".contains(&b));
+    Finding {
+        rule,
+        location: path.to_owned(),
+        package: safe_name.then_some(entry),
+        version: None,
     }
 }
 
-fn check_dependency(path: &str, name: &str, package: &Dependency, findings: &mut Vec<Finding>) {
+fn check_legacy(
+    parent: &str,
+    packages: &BTreeMap<String, LegacyDependency>,
+    matches: &mut Vec<Match>,
+) {
+    for (name, package) in packages {
+        let entry = format!("{parent}node_modules/{name}");
+        check_dependency(&entry, &package.entry, matches);
+        check_legacy(&format!("{entry}/"), &package.dependencies, matches);
+    }
+}
+
+fn check_dependency(name: &str, package: &Dependency, matches: &mut Vec<Match>) {
     if package.link {
         return;
     }
@@ -101,19 +155,7 @@ fn check_dependency(path: &str, name: &str, package: &Dependency, findings: &mut
     let scheme = source
         .split_once(':')
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
-    let mut record = |rule| {
-        let package = (name.len() <= 240
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"@/_-.".contains(&b)))
-        .then(|| name.to_owned());
-        findings.push(Finding {
-            rule,
-            location: path.to_owned(),
-            package,
-            version: None,
-        });
-    };
+    let mut record = |rule| matches.push((name.to_owned(), rule));
     match scheme.as_deref() {
         Some("http" | "https") => {
             if scheme.as_deref() == Some("http") {

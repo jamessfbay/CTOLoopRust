@@ -16,6 +16,7 @@ const PRIVATE_KEY_MARKER: &str = "^-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----[[:sp
 
 pub mod cloudflare;
 mod npm;
+pub(crate) mod pr;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -377,9 +378,7 @@ pub fn scan(
             tracked_blobs.insert(path, object);
         }
         let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-        if config.cloudflare_supply_chain
-            && matches!(name.as_str(), "package-lock.json" | "npm-shrinkwrap.json")
-        {
+        if config.cloudflare_supply_chain && npm::is_lockfile(path) {
             ensure!(
                 tracked_blobs.contains_key(path),
                 "npm lockfile must be a tracked regular file at {path:?}"

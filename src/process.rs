@@ -144,9 +144,13 @@ pub fn command(check: &Check, path: &Path, repo: &Repo, timeout: u64) -> Result<
     Ok(res)
 }
 pub fn origin(path: &Path, repo: &Repo) -> Result<()> {
+    origin_url(path, repo).map(|_| ())
+}
+
+pub(crate) fn origin_url(path: &Path, repo: &Repo) -> Result<String> {
     let url = git(path, &["remote", "get-url", "origin"])?;
     let expected = repo.repository.to_lowercase();
-    let url = url
+    let normalized = url
         .trim_end_matches('/')
         .trim_end_matches(".git")
         .to_lowercase();
@@ -155,8 +159,8 @@ pub fn origin(path: &Path, repo: &Repo) -> Result<()> {
         "git@github.com:",
         "ssh://git@github.com/",
     ] {
-        if url.strip_prefix(prefix) == Some(expected.as_str()) {
-            return Ok(());
+        if normalized.strip_prefix(prefix) == Some(expected.as_str()) {
+            return Ok(url);
         }
     }
     bail!("origin does not match configured GitHub repository")

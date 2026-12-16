@@ -3,6 +3,13 @@ set -eu
 # Keep every fetch and push local. Simulate only the expected GitHub URL.
 if [[ "$*" == "remote get-url origin" ]]; then
  echo https://github.com/org/repo.git
-else
- exec "$REAL_GIT" "$@"
+ exit
 fi
+args=()
+for arg in "$@"; do
+ if [[ "$arg" == "https://github.com/org/repo.git" ]]; then
+  arg="$FIX/remote.git"
+ fi
+ args+=("$arg")
+done
+exec "$REAL_GIT" "${args[@]}"

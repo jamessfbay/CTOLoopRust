@@ -128,6 +128,7 @@ ctoloop workflow-status --id pr:org/repo:8
 | Operation | Command or setting |
 | --- | --- |
 | Review a PR locally | `ctoloop review-pr --pr 8 --json` |
+| Check a PR for new npm supply-chain findings | `ctoloop review-pr --pr 8 --cloudflare-supply-chain --json` |
 | Read an existing failed run on a project that uses Actions | `ctoloop diagnose-ci --run-id 42` |
 | Post a report as a PR comment | Add `--pr 8 --publish` when the PR is not already specified |
 | Synchronize a production checkout without running deployment hooks | `./update.sh org/repo` |
@@ -183,6 +184,14 @@ ctoloop security-audit --profile quick --cloudflare-supply-chain --json
 ```
 
 Set `security_audit.cloudflare_supply_chain = true` to include these checks in configured audits, including Issue-triggered runs. The coverage ledger lists the number of npm lockfiles checked in the selected Git scope.
+
+Pass `--cloudflare-supply-chain` to `review-pr` to run the same rules on changed npm lockfiles. CTOLoop fetches the PR and its base into a temporary Git repository, verifies the commit IDs against GitHub, and checks the PR head against its merge base. It compares renamed lockfiles against their original paths when Git detects the rename. The scan reads committed blobs and runs without installing dependencies.
+
+```sh
+ctoloop review-pr --pr 8 --repository org/repo --cloudflare-supply-chain --json
+```
+
+The `cloudflare_supply_chain` JSON field contains the merge base, head commit, number of lockfiles checked and new findings. Use those findings alongside the read-only review verdict. Results stay local by default. With `--publish`, CTOLoop checks the PR revisions again and posts the review with the aggregate supply-chain result.
 
 ### Import Cloudflare audit reports
 

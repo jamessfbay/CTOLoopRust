@@ -46,7 +46,12 @@ case "$1 $2" in
     printf '[{"url":"https://github.com/org/repo/pull/8","number":8,"baseRefName":"main","headRefName":"%s","headRefOid":"%s","state":"OPEN"}]\n' "$4" "$sha" > "$FIX/pr"
     echo https://github.com/org/repo/pull/8
     if [[ -e "$FIX/crash-after-pr" ]]; then exit 1; fi ;;
-  "pr view") cat "$FIX/lifecycle" ;;
+  "pr view")
+    if [[ "$5" == "number,baseRefName,baseRefOid,headRefOid" && -f "$FIX/updated-pr" ]]; then
+      cat "$FIX/updated-pr"
+    else
+      cat "$FIX/lifecycle"
+    fi ;;
   "pr diff") echo "+changed" ;;
   "run list") echo '[{"databaseId":42,"conclusion":"failure"}]' ;;
   "run view") if [[ "$4" == "--log-failed" ]]; then echo "test failed"; else echo '{"databaseId":42}'; fi ;;
