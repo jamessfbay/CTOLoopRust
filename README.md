@@ -4,7 +4,33 @@
 
 ## What is CTOLoop?
 
-CTOLoop uses GitHub as the control plane for a background delivery worker. Maintainers configure who can authorize work, which paths are protected and which checks must pass. When an eligible Issue receives the `agent:ready` label, the worker triages it. It answers questions on the Issue or uses Codex to implement changes in an isolated Git worktree. It validates the changes before opening a pull request, then follows review and merge. The worker pauses when it needs a decision or cannot verify a change or recover safely. [Original Python CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d)
+CTOLoop is an event-driven, no-human-in-the-execution-loop software delivery service. It continuously watches governed GitHub state, starts isolated Codex and gstack workflows when an authorized event appears, and carries the work through analysis, code changes, validation, publishing, and optional production synchronization without someone supervising a terminal or chat session.
+
+**No babysitting. No interactive agent session. GitHub is the control plane.** Repository policy, labels, validation commands, and protected paths are configured up front. Once an event satisfies that policy, CTOLoop executes the workflow, records the result, updates GitHub, and continues watching for the next event.
+
+CTOLoop supports four primary workflows:
+
+1. Answer read-only questions raised in GitHub Issues.
+2. Review pull requests without modifying repository or GitHub state.
+3. Diagnose failed GitHub Actions runs from bounded log context.
+4. Turn an approved Issue into a validated candidate pull request.
+
+For code changes, an optional native workflow layer adds bounded engineering playbooks, observable exit criteria, independent verification, and an append-only decision trail. The optional [governed delivery mode](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d#governed-delivery) adds task dependencies, isolated competing candidates, validation receipts and restartable acceptance. The implementation runs inside CTOLoop and draws on [pstack](https://github.com/cursor/plugins/tree/main/pstack) and [b3ehive](https://github.com/weiyangzen/b3ehive).
+
+CTOLoop does not pass production credentials to Codex. Target repositories own their CI and deployment policies; CTOLoop only invokes the commands explicitly configured for each repository.
+
+## No-human, event-driven operation
+
+CTOLoop is designed to run continuously as a daemon. GitHub state changes are its events and durable queue:
+
+- An Issue receiving `agent:ready` triggers analysis and, when needed, an isolated implementation workflow.
+- Passing all configured gates triggers commit, push, and pull-request creation.
+- A merged CTOLoop pull request can enqueue a durable production job through the PR watcher. The scheduler also checks for missed merges.
+- Failures are recorded in SQLite and reflected through GitHub labels and comments; the daemon keeps processing other configured repositories.
+
+There is no human in the normal execution path. A human or another policy system may authorize work by applying a label, but nobody needs to remain online while it runs. If a task requires a genuine product decision, the pipeline stops safely and reports that input is required instead of guessing.
+
+[Original Python CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d)
 
 ## The Rust port
 
