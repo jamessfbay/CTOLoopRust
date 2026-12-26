@@ -1,10 +1,16 @@
 # CTOLoopRust
 
-**Event-driven, unattended GitHub issue delivery in Rust.** Give an authorized issue the `agent:ready` label. CTOLoopRust answers questions, implements code changes in isolated Git worktrees, runs local checks and opens a pull request. A durable worker follows reviews and merges across restarts. No human needs to keep a terminal open or advance each step.
+**CTOLoopRust is the standalone Rust port of CTOLoop, a service for event-driven software delivery on GitHub.**
 
-The optional [Telegram bot](#manage-issues-from-telegram) can read and manage GitHub issues and send private notifications for subscribed repositories.
+## What is CTOLoop?
 
-This is a standalone port of [CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d). It builds a single `ctoloop` executable with bundled SQLite. It requires neither Python nor GitHub Actions. The [example configuration](config.example.toml) enables the durable workflow and independent verification. Auto-merge and production updates are opt-in. A job pauses for input when the worker cannot verify a change or recover safely.
+CTOLoop uses GitHub as the control plane for a background delivery worker. Maintainers configure who can authorize work, which paths are protected and which checks must pass. When an eligible Issue receives the `agent:ready` label, the worker triages it. It answers questions on the Issue or uses Codex to implement changes in an isolated Git worktree. It validates the changes before opening a pull request, then follows review and merge. The worker pauses when it needs a decision or cannot verify a change or recover safely. [Original Python CTOLoop](https://github.com/jamessfbay/CTOLoop/tree/fb59ecced00bec7996be5ace5524c97229a3938d)
+
+## The Rust port
+
+CTOLoopRust ships as a single `ctoloop` executable with bundled SQLite. It runs checks on your host with your project's build tools and uses GitHub CLI and Codex CLI for live delivery. The example configuration enables independent verification and a durable workflow that resumes from saved checkpoints after a restart. Auto-merge and production synchronization are opt-in. [Example configuration](config.example.toml) · [Migration from Python CTOLoop](#migrating-from-ctoloop)
+
+The CLI also offers read-only PR review, diagnosis of failed GitHub Actions runs and local static security checks. An optional Telegram bot lets authorized users manage Issues and receive private updates for subscribed repositories. [PR review and CI diagnosis](#run-and-inspect-one-issue) · [Local security checks](#local-security-checks) · [Telegram bot](#manage-issues-from-telegram)
 
 ## How it works
 
