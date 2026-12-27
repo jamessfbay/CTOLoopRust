@@ -21,6 +21,13 @@ const CHECK: &str = "\n[[repositories.validation]]\nname='tests'\nargv=['true']\
 fn example() {
     let cfg = parse(include_str!("../config.example.toml")).unwrap();
     assert!(cfg.workflow.durable() && cfg.workflow.governed());
+    let looper = &cfg.workflow.looper;
+    assert!(looper.enabled && looper.require_new_evidence && looper.prevent_repeated_strategy);
+    assert_eq!(looper.replan_after_stalls, 2);
+    assert_eq!(looper.pause_after_stalls, 3);
+    assert_eq!(cfg.workflow.max_iterations, 3);
+    let knowledge = &cfg.workflow.knowledge;
+    assert!(knowledge.enabled && knowledge.record_failures && knowledge.record_accepted_solutions);
     assert!(!cfg.repositories[0].github.observe_checks);
     assert_eq!(cfg.repositories[0].validation[0].name, "tests");
     assert_eq!(cfg.codex.model, "gpt-6.3-astra")

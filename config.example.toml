@@ -92,7 +92,7 @@ implementation_skills = ["review", "health"]
 enabled = true
 independent_verifier = true
 decision_log = true
-max_iterations = 2
+max_iterations = 3
 # Optional role-specific model overrides. Empty uses [codex].model.
 implementation_model = ""
 verifier_model = ""
@@ -108,8 +108,7 @@ retry_backoff_seconds = 120
 poll_fallback_seconds = 600
 max_wait_hours = 72
 
-# Optional governed delivery. Enable workflow above and set max_iterations
-# to at least 3 for a third-round replan or competition after two failures.
+# Run the configured checks again on the integrated candidate before publication.
 [workflow.oracle]
 enabled = true
 freeze_before_execution = true
@@ -137,7 +136,8 @@ max_candidates = 3
 blind_review = true
 
 [workflow.looper]
-enabled = false
+# Use a new strategy on round three after two unsuccessful rounds.
+enabled = true
 replan_after_stalls = 2
 pause_after_stalls = 3
 require_new_evidence = true
@@ -150,7 +150,8 @@ max_tokens_per_issue = 0       # example 500000
 max_runtime_minutes = 0        # example 180
 
 [workflow.knowledge]
-enabled = false
+# Reuse recorded outcomes from earlier runs in this repository and playbook.
+enabled = true
 record_failures = true
 record_accepted_solutions = true
 
