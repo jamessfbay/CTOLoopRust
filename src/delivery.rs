@@ -516,14 +516,30 @@ impl Delivery<'_> {
             } else {
                 vec![item.goal.clone()]
             };
-            let v=self.ctx.ask(path,"verify","Independently inspect the entire diff against HEAD including staged files. Require concrete evidence for every exact criterion. Use needs_changes for actionable issues and needs_input for unresolved product decisions. Do not rely on author claims.",json!({"criteria":criteria,"validation":evidence,"paths":changed(path)?,"issue":self.issue,"current_task":item,"integrated":round.last}))?;
-            self.event(&item.id,"verification",json!({"tree":tree,"score":score,"verdict":v["verdict"],"evidence_sha256":hash(v.to_string())}))?;
+            let v = self.ctx.ask(
+                path,
+                "verify",
+                "Independently inspect the entire diff against HEAD including staged files. Require concrete evidence for every exact criterion. Use needs_changes for actionable issues and needs_input for unresolved product decisions. Do not rely on author claims. For integrated changes, list up to four concrete scenarios the available checks did not cover in verification_gaps, and up to four changes that would be difficult to undo and why in rollback_risks. These notes appear in the PR. Use short, standalone descriptions based on the diff and validation coverage. Avoid quoting logs, commands, issue text, URLs, secrets, private data or environment values. Leave either list empty when there is nothing specific to report.",
+                json!({"criteria":criteria,"validation":evidence,"paths":changed(path)?,"issue":self.issue,"current_task":item,"integrated":round.last}),
+            )?;
+            let verified = verify(&v, &criteria);
+            let unchanged = snapshot(path, head)? == tree;
+            let mut record = json!({
+                "tree":tree,"score":score,"verdict":v["verdict"],"evidence_sha256":hash(v.to_string())
+            });
+            if round.last && unchanged && verified.is_ok() {
+                record["pr_review"] = json!({
+                    "verification_gaps": v["verification_gaps"],
+                    "rollback_risks": v["rollback_risks"],
+                });
+            }
+            self.event(&item.id, "verification", record)?;
             self.ctx
                 .decision("verification", string(&v["summary"]), string(&v["verdict"]))?;
-            if snapshot(path, head)? != tree {
+            if !unchanged {
                 return Err(pause("verifier modified candidate"));
             }
-            verify(&v, &criteria)?;
+            verified?;
         }
         Ok(score)
     }

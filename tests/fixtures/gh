@@ -33,6 +33,14 @@ case "$1 $2" in
   "issue edit"|"issue close"|"issue reopen") ;;
   "pr list") if [[ -e "$FIX/pr" ]]; then cat "$FIX/pr"; else echo '[]'; fi ;;
   "pr create")
+    last=""
+    for arg in "$@"; do
+      if [[ "$last" == "--body" ]]; then
+        printf '%s' "$arg" > "$FIX/pr-body"
+        break
+      fi
+      last="$arg"
+    done
     if [[ -e "$FIX/hold" ]]; then
       touch "$FIX/creating"
       for ((i=0;i<200;i++)); do

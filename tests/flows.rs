@@ -403,15 +403,52 @@ fn repair_and_replan() {
 #[test]
 fn recovery_creates_missing_pr() {
     let f = Fixture::new("", "");
+    f.write(
+        "verify-result",
+        &json!({
+            "verdict": "pass",
+            "summary": "decision",
+            "criteria": [{"criterion": "Works", "status": "satisfied", "evidence": "PRIVATE_EVIDENCE"}],
+            "findings": [],
+            "verification_gaps": ["Concurrent clients were not exercised."],
+            "rollback_risks": ["Older clients may need manual reconfiguration.\n@reviewer"]
+        })
+        .to_string(),
+    );
     f.write("create-fail", "");
     f.go();
     f.expect(JOB, "pending");
-    assert_eq!(f.status(JOB)["payload"]["delivery_phase"], "pushed");
+    let job = f.status(JOB);
+    assert_eq!(job["payload"]["delivery_phase"], "pushed");
+    let body = f.read("pr-body");
+    assert!(body.contains(&format!(
+        "Validated commit `{}`",
+        job["payload"]["commit_sha"].as_str().unwrap()
+    )));
+    assert!(body.contains("## Acceptance criteria\n\n- Works"));
+    assert!(body.contains("## Checks run\n\n- tests: passed"));
+    assert_eq!(body.matches("- tests: passed").count(), 1);
+    assert!(body.contains("## Verification gaps\n\n- Concurrent clients were not exercised."));
+    assert!(body.contains(
+        "## Rollback risks\n\n- Older clients may need manual reconfiguration. ＠reviewer"
+    ));
+    assert!(!body.contains("PRIVATE_EVIDENCE"));
+    assert!(!body.contains("SCORE:"));
+    let run = job["payload"]["run_id"].as_i64().unwrap();
+    f.db.record(
+        run,
+        "other",
+        "receipt",
+        json!({"stage":"acceptance","name":"unpublished-check","tree":"other","exit_code":0}),
+    )
+    .unwrap();
     fs::remove_file(f.at("create-fail")).unwrap();
     f.wake();
     f.tick();
     f.expect(JOB, "completed");
     assert_eq!(f.read("model").matches("implementation ").count(), 1);
+    assert_eq!(f.read("model").matches("verify ").count(), 1);
+    assert_eq!(f.read("pr-body"), body);
     assert!(f.run(&["history"]).contains("pr-open"));
 }
 #[test]
@@ -591,6 +628,10 @@ fn legacy_without_runtime() {
     f.run(&["once"]);
     assert!(f.at("pr").exists());
     assert!(!f.read("model").contains("verify "));
+    let body = f.read("pr-body");
+    assert!(body.contains("## Checks run\n\n- tests: passed"));
+    assert!(body.contains("## Verification gaps\n\nNo independent assessment was recorded"));
+    assert!(body.contains("## Rollback risks\n\nNo independent assessment was recorded"));
 }
 #[test]
 fn disabled_audit_stops_explicitly() {
@@ -1076,6 +1117,7 @@ fn cso_records_a_clean_report_and_permits_publication() {
         .find(|e| e["phase"] == "cso")
         .unwrap();
     assert_eq!(report["data"]["revision"], job["payload"]["commit_sha"]);
+    assert!(f.read("pr-body").contains("- cso static audit: passed"));
     assert!(!f.read("model").contains("stage "));
 }
 

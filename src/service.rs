@@ -21,6 +21,8 @@ use std::{
     time::Duration,
 };
 
+mod pr_body;
+
 pub static STOP: AtomicBool = AtomicBool::new(false);
 pub struct Service {
     pub cfg: Config,
@@ -313,7 +315,7 @@ impl ContextRun<'_> {
             return Ok(Outcome::Done("answered".into()));
         }
         let criteria = criteria(&triage)?;
-        let plan = json!({"playbook":triage["playbook"],"exit_criteria":criteria,"governed":w.governed(),"delivery_phase":"planned"});
+        let mut plan = json!({"playbook":triage["playbook"],"exit_criteria":criteria,"governed":w.governed(),"delivery_phase":"planned"});
         self.save("planned", plan.clone())?;
         self.decision("route", string(&triage["playbook"]), "planned")?;
         origin(r.cwd(), r)?;
@@ -350,6 +352,7 @@ impl ContextRun<'_> {
             "committed",
             json!({"commit_sha":sha,"delivery_phase":"committed","accepted_tree":tree}),
         )?;
+        plan["accepted_tree"] = json!(tree);
         self.publish(issue, branch, &sha, &plan, true)
     }
     fn publish(
@@ -423,7 +426,8 @@ impl ContextRun<'_> {
                 &format!("fix: resolve #{n} {}", string(&issue["title"])),
                 240,
             );
-            let body = format!("Resolves #{n}\n\nValidated commit {sha}\n\nPlaybook: {}\n\nCriteria: {}\n\nLocal evidence run {}",string(&plan["playbook"]),plan["exit_criteria"],self.run_id);
+            let entries = self.db.entries(self.run_id)?;
+            let body = pr_body::render(n, sha, plan, self.run_id, &entries);
             let mut args = vec![
                 "pr",
                 "create",

@@ -239,13 +239,29 @@
         "items": {
           "type": "string"
         }
+      },
+      "verification_gaps": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "string"
+        }
+      },
+      "rollback_risks": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "string"
+        }
       }
     },
     "required": [
       "verdict",
       "summary",
       "criteria",
-      "findings"
+      "findings",
+      "verification_gaps",
+      "rollback_risks"
     ],
     "additionalProperties": false
   },

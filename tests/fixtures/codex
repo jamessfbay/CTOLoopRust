@@ -51,12 +51,16 @@ case "$task" in
    else echo 1 > score
    fi ;;
  verify)
-   criterion=Works
-   if [[ "$prompt" == *'"criteria":["write a"]'* ]]; then criterion="write a"; fi
-   verdict=pass
-   if [[ -f "$FIX/input" ]]; then verdict=needs_input; fi
-   if [[ -f "$FIX/reject" ]]; then verdict=needs_changes; fi
-   printf '{"verdict":"%s","summary":"decision","criteria":[{"criterion":"%s","status":"satisfied","evidence":"tested"}],"findings":[]}\n' "$verdict" "$criterion" > "$out" ;;
+   if [[ -f "$FIX/verify-result" ]]; then
+     cat "$FIX/verify-result" > "$out"
+   else
+     criterion=Works
+     if [[ "$prompt" == *'"criteria":["write a"]'* ]]; then criterion="write a"; fi
+     verdict=pass
+     if [[ -f "$FIX/input" ]]; then verdict=needs_input; fi
+     if [[ -f "$FIX/reject" ]]; then verdict=needs_changes; fi
+     printf '{"verdict":"%s","summary":"decision","criteria":[{"criterion":"%s","status":"satisfied","evidence":"tested"}],"findings":[],"verification_gaps":[],"rollback_risks":[]}\n' "$verdict" "$criterion" > "$out"
+   fi ;;
  choice) echo '{"selected":"C0","reason":"clean"}' > "$out" ;;
  replan) echo '{"strategy":"different approach","evidence":"check exit"}' > "$out" ;;
  stage)
