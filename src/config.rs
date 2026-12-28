@@ -764,8 +764,12 @@ impl Config {
             for p in r.frozen_paths.iter().chain(&c.automation.protected_paths) {
                 glob::Pattern::new(p)?;
             }
-            if let Some(scope) = &r.rsi {
+            if let Some(scope) = &mut r.rsi {
                 scope.validate()?;
+                if let Some(worker) = &mut scope.worker {
+                    absolute(&mut worker.engine, root)?;
+                    absolute(&mut worker.database, root)?;
+                }
                 ensure!(
                     rsi_scopes.insert((scope.tenant.clone(), scope.project.clone())),
                     "duplicate PERFITRSI project scope"

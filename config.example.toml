@@ -39,6 +39,11 @@ git_user_email = "ctoloop@example.com"
 # [repositories.rsi]
 # tenant = "your-org"
 # project = "your-repo"
+# [repositories.rsi.worker]
+# engine = "/opt/perfit-rsi/bin/rsi"
+# database = "state/perfit-rsi.sqlite3"
+# host_token_env = "CTOLOOP_RSI_HOST_TOKEN"
+# interval_seconds = 5
 
 # Optional commands run in production_path after the merged revision is copied.
 # They run in order and are skipped when no entries are configured. Use argv

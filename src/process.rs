@@ -52,6 +52,12 @@ fn read(f: &mut File) -> Result<String> {
 }
 // Use anonymous files so verbose subprocesses cannot deadlock on full pipes.
 pub fn run(c: &mut Command, input: &str, timeout: u64) -> Result<Output> {
+    c.env_remove("CTOLOOP_READY_FILE");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(crate::rsi::is_host_token_env) {
+            c.env_remove(name);
+        }
+    }
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input.as_bytes())?;
     stdin.rewind()?;

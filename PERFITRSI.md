@@ -20,6 +20,12 @@ Use the compiled native `rsi 0.11.0` binary. Keep the PERFITRSI database and CTO
 [repositories.rsi]
 tenant = "your-org"
 project = "your-repo"
+
+[repositories.rsi.worker]
+engine = "/opt/perfit-rsi/bin/rsi"
+database = "state/perfit-rsi.sqlite3"
+host_token_env = "CTOLOOP_RSI_HOST_TOKEN"
+interval_seconds = 5
 ```
 
 Set `RSI_BIN` and `RSI_DB` to absolute paths. Use the [sample registration](examples/perfit-rsi.json) with your project and candidate rules. Supply three distinct random credentials of at least 24 bytes.
@@ -31,12 +37,27 @@ RSI_TOKEN="$RSI_OWNER" RSI_HOST_TOKEN="$RSI_HOST" RSI_REVIEW_TOKEN="$RSI_REVIEWE
 ctoloop rsi --repository your-org/your-repo init \
   --baseline repair-baseline-v1 --epoch install-1 |
   RSI_TOKEN="$RSI_HOST" "$RSI_BIN" runtime "$RSI_DB"
+```
 
+## Start the registered worker
+
+Set the scheduler paths to the same binary and database used for registration. Relative paths resolve from the CTOLoop configuration directory. Use `CTOLOOP_RSI_HOST_TOKEN` for a single credential or a distinct name such as `CTOLOOP_RSI_HOST_TOKEN_REPAIR` for each repository. CTOLoop checks the engine version, host credential and registered binding before starting the scheduler.
+
+```bash
+export CTOLOOP_RSI_HOST_TOKEN="$RSI_HOST"
+ctoloop doctor
+./start.sh
+ctoloop rsi --repository your-org/your-repo status
+```
+
+The systemd service also uses `ctoloop watch`. Supply the host credential through the service environment. The same process stops the Issue worker and the PERFITRSI scheduler on shutdown. Send deliberate cost or regression signals with the native host credential. The runtime guide documents the owner, host and reviewer commands.
+
+For an external scheduler, configure the repository scope without the `worker` section and run `ctoloop rsi advance` at an interval within the 30-second observation grace period.
+
+```bash
 RSI_TOKEN="$RSI_HOST" ctoloop rsi --repository your-org/your-repo advance \
   --engine "$RSI_BIN" --database "$RSI_DB"
 ```
-
-Schedule `advance` to run regularly alongside `ctoloop watch`. Use an interval within the runtime's 30-second observation grace period. Each invocation forwards terminal delivery failures and advances one native worker step. Send deliberate cost or regression signals with the native host credential. The runtime guide documents the owner, host and reviewer commands.
 
 ## Measure and release
 

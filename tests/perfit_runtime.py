@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +42,15 @@ def observations(state, phase, candidate_runs=None):
 
 def lifecycle(ctoloop, engine, root):
     config = root / "config.toml"
+    (root / "repo").mkdir()
+    gh = root / "gh"
+    gh.write_text("""#!/usr/bin/env bash
+set -eu
+[[ -z "${CTOLOOP_RSI_HOST_TOKEN+x}" && -z "${CTOLOOP_READY_FILE+x}" ]]
+touch gh-polled
+echo '[]'
+""")
+    gh.chmod(0o755)
     config.write_text("""
 [workflow]
 enabled = true
@@ -87,8 +98,52 @@ argv = ["true"]
     runtime("signal", signal=dict(event_id="start", evidence_id="test-feedback",
                                   case_id="issue-1", kind="failure", version="baseline"))
 
+    # Bind with the former settings, then switch that same registration to
+    # managed startup. A stub ensures watch never contacts GitHub.
+    old_config = config.read_text()
+    config.write_text(
+        f"[github]\ngh_executable = {json.dumps(str(gh))}\n" + old_config
+        + f"\n[repositories.rsi.worker]\nengine = {json.dumps(engine)}\n"
+        + 'database = "perfit.sqlite3"\ninterval_seconds = 1\n'
+    )
+    shutil.copy(Path(__file__).resolve().parent.parent / "start.sh", root / "start.sh")
+    env = dict(os.environ, CTOLOOP_BIN=ctoloop)
+    for key in ("CTOLOOP_CONFIG", "CTOLOOP_RSI_HOST_TOKEN", "CTOLOOP_LOG_FILE",
+                "CTOLOOP_PID_FILE", "CTOLOOP_START_TIMEOUT", "CTOLOOP_STOP_TIMEOUT"):
+        env.pop(key, None)
+    start = ["bash", str(root / "start.sh")]
+
+    def launch(settings):
+        return subprocess.run(start, cwd=root, env=settings, capture_output=True,
+                              text=True, timeout=30)
+
+    missing = launch(env)
+    assert missing.returncode and "set CTOLOOP_RSI_HOST_TOKEN" in missing.stderr, missing
+    wrong_role = launch(dict(env, CTOLOOP_RSI_HOST_TOKEN=owner))
+    assert wrong_role.returncode and "requires the host credential" in wrong_role.stderr, wrong_role
+    managed_env = dict(env, CTOLOOP_RSI_HOST_TOKEN=host)
+    try:
+        started = launch(managed_env)
+        assert started.returncode == 0 and "Started CTOLoopRust" in started.stdout, started
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            phase = runtime("status")["state"]["phase"]
+            if phase == "replay" and (root / "repo/gh-polled").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("managed startup did not advance PERFITRSI and poll Issues")
+    finally:
+        pidfile = root / "state/ctoloop.pid"
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
     for index in range(2):
-        assert advance()["phase"] == "replay"
+        if index:
+            assert advance()["phase"] == "replay"
         state = runtime("status")["state"]
         snapshot = state["snapshot"]
         if index == 0:

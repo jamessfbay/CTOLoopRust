@@ -93,7 +93,7 @@ ctoloop bootstrap
 ctoloop watch
 ```
 
-For background operation, use `./start.sh` and `./stop.sh` or adapt the supplied systemd unit. Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE` and `CTOLOOP_STOP_TIMEOUT`. If no PID file exists, `stop.sh` checks the systemd unit named by `CTOLOOP_SYSTEMD_UNIT`, which defaults to `ctoloop-rust.service`. [Systemd unit](systemd/ctoloop-rust.service)
+For background operation, use `./start.sh` and `./stop.sh` or adapt the supplied systemd unit. Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE`, `CTOLOOP_START_TIMEOUT` and `CTOLOOP_STOP_TIMEOUT`. If no PID file exists, `stop.sh` checks the systemd unit named by `CTOLOOP_SYSTEMD_UNIT`, which defaults to `ctoloop-rust.service`. [Systemd unit](systemd/ctoloop-rust.service)
 
 ## Manage Issues from Telegram
 
@@ -190,12 +190,10 @@ Connect a repository to native PERFITRSI 0.11.0 to improve its repair policy acr
 2. An independent reviewer approves the specific candidate and evidence before a canary starts. CTOLoopRust pins the selected policy per run and opens canary PRs as drafts.
 3. PERFITRSI evaluates online evidence and confirms promotion or rollback against the host's recorded policy. When a canary expires, new Issues use the active policy even if the PERFITRSI worker is offline.
 
-Set `repositories.rsi` for each repository you want to connect. Register its baseline using the native runtime and schedule `advance` alongside `ctoloop watch`. Connected repositories use durable delivery, frozen validation, independent verification and manual merge. The project's evaluator supplies real paired observations, including costs and protected metrics. [Registration example](examples/perfit-rsi.json) · [Setup, evidence contract and recovery](PERFITRSI.md)
+Set `repositories.rsi` for each repository you want to connect and register its baseline once. Add `repositories.rsi.worker` to let `ctoloop watch` run the PERFITRSI scheduler. Set the host credential in the configured environment variable, then use `ctoloop doctor` and `./start.sh`. The launcher reports readiness after the startup checks pass. Connected repositories use durable delivery, frozen validation, independent verification and manual merge. The project's evaluator supplies real paired observations, including costs and protected metrics. [Registration example](examples/perfit-rsi.json) · [Setup, evidence contract and recovery](PERFITRSI.md)
 
 ```bash
 ctoloop rsi --repository org/repo status
-RSI_TOKEN="$RSI_HOST" ctoloop rsi --repository org/repo advance \
-  --engine "$RSI_BIN" --database "$RSI_DB"
 ```
 
 The local integration test drives the native runtime through replay, shadow, approval, a canary rollback and a later promotion using synthetic evidence in temporary databases. [Reproduce the integration test](PERFITRSI.md#verify-the-integration-locally)

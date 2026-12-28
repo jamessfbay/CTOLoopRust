@@ -1,18 +1,145 @@
-use super::{binding, scope, PROFILE};
-use crate::{config::Repo, db::Db, process::run};
+use super::{binding, scope, WorkerConfig, PROFILE};
+use crate::{
+    config::Repo,
+    db::Db,
+    process::{run, Output},
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::{path::Path, process::Command};
 
-fn request(engine: &Path, database: &Path, input: &Value) -> Result<Value> {
-    let reply = run(
-        Command::new(engine).arg("runtime").arg(database),
-        &input.to_string(),
-        30,
-    )?
-    .checked()?;
-    Ok(serde_json::from_str(&reply)?)
+struct Engine<'a> {
+    binary: &'a Path,
+    database: &'a Path,
+    credential: &'a str,
+}
+
+impl Engine<'_> {
+    fn command(&self) -> Command {
+        let mut command = Command::new(self.binary);
+        command
+            .env("RSI_TOKEN", self.credential)
+            .env_remove("RSI_HOST_TOKEN")
+            .env_remove("RSI_REVIEW_TOKEN");
+        command
+    }
+
+    fn runtime(&self, input: &Value) -> Result<Output> {
+        run(
+            self.command().arg("runtime").arg(self.database),
+            &input.to_string(),
+            30,
+        )
+    }
+
+    fn request(&self, input: &Value) -> Result<Value> {
+        Ok(serde_json::from_str(&self.runtime(input)?.checked()?)?)
+    }
+
+    fn check_version(&self) -> Result<()> {
+        ensure!(
+            self.binary.is_absolute() && self.binary.is_file(),
+            "pass the absolute path to the native PERFITRSI binary"
+        );
+        ensure!(
+            self.database.is_file(),
+            "PERFITRSI runtime database is missing"
+        );
+        let version = run(
+            self.command().env_remove("RSI_TOKEN").arg("--version"),
+            "",
+            10,
+        )?
+        .checked()?;
+        ensure!(
+            version == "rsi 0.11.0",
+            "CTOLoop PERFITRSI host expects native rsi 0.11.0"
+        );
+        Ok(())
+    }
+}
+
+pub(crate) struct ManagedWorker<'a> {
+    settings: &'a WorkerConfig,
+    credential: String,
+}
+
+impl<'a> ManagedWorker<'a> {
+    pub(crate) fn connect(db: &Db, repo: &'a Repo) -> Result<Option<Self>> {
+        let Some(settings) = repo.rsi.as_ref().and_then(|scope| scope.worker.as_ref()) else {
+            return Ok(None);
+        };
+        let credential = std::env::var(&settings.host_token_env).with_context(|| {
+            format!(
+                "set {} to the PERFITRSI host credential",
+                settings.host_token_env
+            )
+        })?;
+        let worker = Self {
+            settings,
+            credential,
+        };
+        worker.check(db, repo)?;
+        Ok(Some(worker))
+    }
+
+    fn engine(&self) -> Engine<'_> {
+        Engine {
+            binary: Path::new(&self.settings.engine),
+            database: Path::new(&self.settings.database),
+            credential: &self.credential,
+        }
+    }
+
+    fn check(&self, db: &Db, repo: &Repo) -> Result<()> {
+        let engine = self.engine();
+        engine.check_version()?;
+        let scope = scope(repo)?;
+        let before = engine.request(&scope.command("status"))?;
+        let state = &before["state"];
+        let conn = db.conn()?;
+        let bound = binding(&conn, repo)?;
+        let pending = &state["job"]["request"];
+        let candidate = pending["candidate"]["version"].as_str();
+        let canary_matches = state["confirmed"]["canary"] == json!(bound.canary);
+        let same_baseline = state["baseline"] == bound.active;
+        let recovering = match pending["action"].as_str() {
+            Some("canary") => {
+                same_baseline && candidate.is_some() && candidate == bound.canary.as_deref()
+            }
+            Some("rollback") => same_baseline && bound.canary.is_none(),
+            Some("promote") => candidate == Some(bound.active.as_str()) && bound.canary.is_none(),
+            _ => false,
+        };
+        ensure!(
+            state["epoch"] == bound.epoch
+                && state["simulated"] == false
+                && ((same_baseline && canary_matches) || recovering),
+            "PERFITRSI runtime and CTOLoop host bindings differ"
+        );
+
+        // The native runtime authenticates the role before validating a signal.
+        // A missing event ID is rejected before any claim or event is written.
+        let probe = engine.runtime(&scope.command("signal"))?;
+        let error: Value = serde_json::from_str(probe.err.trim()).unwrap_or(Value::Null);
+        ensure!(
+            probe.code == 2
+                && error["error"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("event_id:")),
+            "PERFITRSI scheduler requires the host credential"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn interval(&self) -> u64 {
+        self.settings.interval_seconds
+    }
+
+    pub(crate) fn advance(&self, db: &Db, repo: &Repo, config: &Path) -> Result<Value> {
+        advance_with(db, repo, &self.engine(), config)
+    }
 }
 
 pub fn advance(
@@ -22,17 +149,20 @@ pub fn advance(
     database: &Path,
     config: &Path,
 ) -> Result<Value> {
-    ensure!(
-        engine.is_absolute() && engine.is_file(),
-        "pass the absolute path to the native PERFITRSI binary"
-    );
-    let version = run(Command::new(engine).arg("--version"), "", 10)?.checked()?;
-    ensure!(
-        version == "rsi 0.11.0",
-        "CTOLoop PERFITRSI host expects native rsi 0.11.0"
-    );
+    let credential =
+        std::env::var("RSI_TOKEN").context("set RSI_TOKEN to the PERFITRSI host credential")?;
+    let engine = Engine {
+        binary: engine,
+        database,
+        credential: &credential,
+    };
+    engine.check_version()?;
+    advance_with(db, repo, &engine, config)
+}
+
+fn advance_with(db: &Db, repo: &Repo, engine: &Engine<'_>, config: &Path) -> Result<Value> {
     let scope = scope(repo)?;
-    let before = request(engine, database, &scope.command("status"))?;
+    let before = engine.request(&scope.command("status"))?;
     let conn = db.conn()?;
     let bound = binding(&conn, repo)?;
     ensure!(
@@ -57,7 +187,7 @@ pub fn advance(
             signal["signal"] = json!({"event_id":format!("ctoloop-failure-{run_id}"),
                 "evidence_id":format!("ctoloop-run-{run_id}"),"case_id":format!("issue-{issue}"),
                 "kind":"failure","version":bound.active});
-            request(engine, database, &signal)?;
+            engine.request(&signal)?;
             conn.execute(
                 "INSERT OR IGNORE INTO rsi_feedback(run_id) VALUES(?)",
                 [run_id],
@@ -66,9 +196,10 @@ pub fn advance(
     }
     let adapter = std::env::current_exe()?;
     let output = run(
-        Command::new(engine)
+        engine
+            .command()
             .args(["worker", "--once"])
-            .arg(database)
+            .arg(engine.database)
             .args([&scope.tenant, &scope.project, PROFILE])
             .arg(adapter)
             .arg("--config")

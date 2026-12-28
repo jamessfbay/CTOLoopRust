@@ -3,6 +3,7 @@ mod adapter;
 mod driver;
 pub use adapter::{dispatch, stage_panel, status};
 pub use driver::advance;
+pub(crate) use driver::ManagedWorker;
 
 use crate::{
     config::{Config, Repo},
@@ -15,12 +16,46 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const PROFILE: &str = "ctoloop-repair/v1";
+pub(crate) const HOST_TOKEN_ENV: &str = "CTOLOOP_RSI_HOST_TOKEN";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub tenant: String,
     pub project: String,
+    pub worker: Option<WorkerConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    pub engine: String,
+    pub database: String,
+    #[serde(default = "default_host_token_env")]
+    pub host_token_env: String,
+    #[serde(default = "default_interval")]
+    pub interval_seconds: u64,
+}
+
+fn default_host_token_env() -> String {
+    HOST_TOKEN_ENV.into()
+}
+
+fn default_interval() -> u64 {
+    5
+}
+
+pub(crate) fn is_host_token_env(name: &str) -> bool {
+    name == HOST_TOKEN_ENV
+        || name
+            .strip_prefix(HOST_TOKEN_ENV)
+            .and_then(|suffix| suffix.strip_prefix('_'))
+            .is_some_and(|suffix| {
+                !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            })
 }
 
 impl Scope {
@@ -29,7 +64,33 @@ impl Scope {
             identifier(&self.tenant) && identifier(&self.project),
             "invalid PERFITRSI tenant or project"
         );
+        if let Some(worker) = &self.worker {
+            ensure!(
+                !worker.engine.is_empty() && !worker.database.is_empty(),
+                "PERFITRSI worker requires engine and database paths"
+            );
+            ensure!(
+                is_host_token_env(&worker.host_token_env),
+                "PERFITRSI host token environment name must use the {HOST_TOKEN_ENV} prefix"
+            );
+            ensure!(
+                (1..30).contains(&worker.interval_seconds),
+                "PERFITRSI worker interval must be within the 30-second observation grace period"
+            );
+        }
         Ok(())
+    }
+
+    fn identity(&self) -> Result<String> {
+        #[derive(Serialize)]
+        struct Identity<'a> {
+            tenant: &'a str,
+            project: &'a str,
+        }
+        Ok(serde_json::to_string(&Identity {
+            tenant: &self.tenant,
+            project: &self.project,
+        })?)
     }
 
     fn command(&self, op: &str) -> Value {
@@ -83,7 +144,7 @@ struct Binding {
 }
 
 fn binding(db: &Connection, repo: &Repo) -> Result<Binding> {
-    let expected = serde_json::to_string(scope(repo)?)?;
+    let expected = scope(repo)?.identity()?;
     db.query_row(
         "SELECT epoch,active,canary,percent,expires,round FROM rsi_binding
          WHERE repository=? AND scope=?",
@@ -127,12 +188,7 @@ pub fn initialize(
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO rsi_binding(repository,scope,epoch,active) VALUES(?,?,?,?)",
-        params![
-            repo.repository,
-            serde_json::to_string(scope)?,
-            epoch,
-            baseline
-        ],
+        params![repo.repository, scope.identity()?, epoch, baseline],
     )?;
     if inserted == 1 {
         tx.execute(

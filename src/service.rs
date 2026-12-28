@@ -12,7 +12,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value as V};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -27,6 +27,7 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 pub struct Service {
     pub cfg: Config,
     pub db: Db,
+    config_path: PathBuf,
 }
 pub fn branch(r: &Repo, n: i64, title: &str) -> String {
     let s = title
@@ -99,6 +100,7 @@ impl ContextRun<'_> {
                 "production directory missing"
             )
         }
+        crate::rsi::ManagedWorker::connect(self.db, r).context("check managed PERFITRSI worker")?;
         if bootstrap {
             std::fs::create_dir_all(&r.worktree_root)?;
             let g = &r.github;
@@ -687,12 +689,17 @@ impl ContextRun<'_> {
 
 impl Service {
     pub fn new(path: &Path) -> Result<Self> {
-        let cfg = Config::load(path)?;
+        let config_path = path.canonicalize()?;
+        let cfg = Config::load(&config_path)?;
         let db = Db::open(
-            path.canonicalize()?.parent().context("missing root")?,
+            config_path.parent().context("missing root")?,
             cfg.workflow.runtime.clone(),
         )?;
-        Ok(Self { cfg, db })
+        Ok(Self {
+            cfg,
+            db,
+            config_path,
+        })
     }
     pub fn context<'a>(&'a self, repo: &'a Repo) -> ContextRun<'a> {
         ContextRun {
@@ -896,7 +903,33 @@ impl Service {
                 thread::sleep(Duration::from_secs(1))
             }
         }
+        let mut managed = Vec::new();
+        for repo in &self.cfg.repositories {
+            if let Some(worker) = crate::rsi::ManagedWorker::connect(&self.db, repo)
+                .with_context(|| format!("PERFITRSI startup for {}", repo.repository))?
+            {
+                managed.push((repo, worker));
+            }
+        }
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if let Some(ready) = std::env::var_os("CTOLOOP_READY_FILE") {
+            std::fs::write(ready, std::process::id().to_string())
+                .context("signal CTOLoop startup readiness")?;
+        }
         thread::scope(|s| {
+            for (repo, worker) in managed {
+                eprintln!("PERFITRSI scheduler ready for {}", repo.repository);
+                s.spawn(move || {
+                    while !STOP.load(Ordering::Relaxed) {
+                        if let Err(e) = worker.advance(&self.db, repo, &self.config_path) {
+                            eprintln!("PERFITRSI {}: {e:#}", repo.repository);
+                        }
+                        wait(worker.interval());
+                    }
+                });
+            }
             if self.cfg.workflow.durable() {
                 s.spawn(|| {
                     while !STOP.load(Ordering::Relaxed) {
