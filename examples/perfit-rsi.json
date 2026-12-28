@@ -1,0 +1,27 @@
+{
+  "op": "init",
+  "tenant": "your-org",
+  "project": "your-repo",
+  "profile": "ctoloop-repair/v1",
+  "owner": "repair-policy-owner",
+  "baseline": "repair-baseline-v1",
+  "simulated": false,
+  "budget": 12,
+  "max_stalled": 3,
+  "canary_percent": 10,
+  "window_seconds": 86400,
+  "rules": [
+    {
+      "on": ["failure", "regression"],
+      "patch": {"max_iterations": 3, "replan_after_stalls": 1},
+      "goal": "Reduce unsuccessful repair retries by replanning one round sooner.",
+      "falsifier": "Paired acceptance or the elapsed time and repair attempt guardrails fail."
+    },
+    {
+      "on": ["failure", "regression", "cost"],
+      "patch": {"max_iterations": 2, "replan_after_stalls": 1},
+      "goal": "Evaluate a tighter repair budget with one evidence-driven replan.",
+      "falsifier": "The paired acceptance gain is insufficient or a protected metric regresses."
+    }
+  ]
+}

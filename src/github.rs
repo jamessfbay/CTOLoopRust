@@ -36,6 +36,9 @@ impl Repo {
         let mut c = Command::new(exe);
         c.current_dir(path)
             .env_remove(crate::telegram::TOKEN_ENV)
+            .env_remove("RSI_TOKEN")
+            .env_remove("RSI_HOST_TOKEN")
+            .env_remove("RSI_REVIEW_TOKEN")
             .env("GH_PROMPT_DISABLED", "1")
             .env("GIT_TERMINAL_PROMPT", "0");
         if !self.github.auth_config_dir.is_empty() {

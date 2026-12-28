@@ -400,6 +400,91 @@ fn repair_and_replan() {
     assert_eq!(f.read("checks").lines().count(), 3);
     assert_eq!(f.read("model").matches("verify ").count(), 0);
 }
+
+#[test]
+fn perfit_binding_drives_issue_repair_and_keeps_candidate_memory_local() {
+    let f = Fixture::new("", "[repositories.rsi]\ntenant=\"org\"\nproject=\"repo\"");
+    let bind: V = serde_json::from_str(&f.run(&[
+        "rsi",
+        "init",
+        "--baseline",
+        "baseline",
+        "--epoch",
+        "test-install",
+    ]))
+    .unwrap();
+    assert_eq!(bind["profile"], "ctoloop-repair/v1");
+    f.write("fail", "");
+    let job = f.go();
+    f.expect(JOB, "needs_input");
+    assert_eq!(f.read("model").matches("replan read-only").count(), 1);
+    assert_eq!(f.read("checks").lines().count(), 3);
+    let run = job["payload"]["run_id"].as_i64().unwrap();
+    let pinned: V = f.db.conn().unwrap().query_row(
+        "SELECT json_object('version',version,'policy',json(policy)) FROM rsi_routes WHERE run_id=?",
+        [run], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(pinned["version"], "baseline");
+    assert_eq!(pinned["policy"]["max_iterations"], 3);
+    assert!(f
+        .db
+        .lessons("org/repo", "maintenance", 0)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn perfit_canary_pins_policy_and_reconciles_a_draft_after_expiration() {
+    use ctoloop_rust::{config::Config, process::hash, rsi};
+
+    let f = Fixture::new("", "[repositories.rsi]\ntenant=\"org\"\nproject=\"repo\"");
+    let cfg = Config::load(&f.at("config.toml")).unwrap();
+    let repo = cfg.repo(None).unwrap();
+    let epoch = (0..)
+        .map(|i| format!("test-{i}"))
+        .find(|epoch| {
+            let key = hash(format!("org/repo/{epoch}/7"));
+            u64::from_str_radix(&key[..16], 16).unwrap() % 100 < 25
+        })
+        .unwrap();
+    rsi::initialize(&f.db, repo, &cfg, "baseline", &epoch).unwrap();
+    let mut job = json!({
+        "schema":"perfit-rsi-job/v1","tenant":"org","project":"repo",
+        "profile":rsi::PROFILE,"epoch":epoch,"simulated":false,
+        "job_id":"freeze-1","action":"freeze","round":1,"reserved_units":0,
+        "baseline":"baseline","candidate":{"version":"candidate","parent":"baseline",
+            "patch":{"max_iterations":2,"replan_after_stalls":1}}
+    });
+    rsi::dispatch(&f.db, repo, &job).unwrap();
+    job["job_id"] = json!("activate-1");
+    job["action"] = json!("canary");
+    job["canary_percent"] = json!(25);
+    job["window_seconds"] = json!(600);
+    job["approval"] = json!({"decision":"approve","binding":"approval-1"});
+    let receipt = rsi::dispatch(&f.db, repo, &job).unwrap();
+    assert_eq!(receipt["canary"], "candidate");
+    assert_eq!(rsi::dispatch(&f.db, repo, &job).unwrap(), receipt);
+    f.write("crash-after-pr", "");
+    let delivery = f.go();
+    f.expect(JOB, "pending");
+    assert!(f.read("log").contains("--draft"));
+    let run = delivery["payload"]["run_id"].as_i64().unwrap();
+    let sql = f.db.conn().unwrap();
+    let (version, round): (String, i64) = sql
+        .query_row(
+            "SELECT version,round FROM rsi_routes WHERE run_id=?",
+            [run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version.as_str(), round), ("candidate", 1));
+    sql.execute("UPDATE rsi_binding SET expires=0", []).unwrap();
+    assert_eq!(rsi::status(&f.db, repo).unwrap()["canary_percent"], 0);
+    f.wake();
+    f.tick();
+    f.expect(JOB, "completed");
+    assert_eq!(f.read("log").matches("pr create").count(), 1);
+}
 #[test]
 fn recovery_creates_missing_pr() {
     let f = Fixture::new("", "");

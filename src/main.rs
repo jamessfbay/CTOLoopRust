@@ -1,12 +1,16 @@
 use anyhow::{ensure, Result};
 use clap::{Parser, Subcommand};
 use ctoloop_rust::{
-    production,
+    production, rsi,
     security::Profile,
     service::{Service, STOP},
     telegram,
 };
-use std::{path::PathBuf, sync::atomic::Ordering};
+use std::{
+    io::{self, Read},
+    path::PathBuf,
+    sync::atomic::Ordering,
+};
 
 #[derive(Parser)]
 #[command(
@@ -29,6 +33,13 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Serve a repository's bounded repair policy through PERFITRSI.
+    Rsi {
+        #[arg(long)]
+        repository: Option<String>,
+        #[command(subcommand)]
+        command: RsiAction,
+    },
     /// Authenticate a configured repository and Codex interactively.
     Auth {
         #[arg(long)]
@@ -182,6 +193,41 @@ enum Action {
         payload_json: String,
     },
 }
+#[derive(Subcommand)]
+enum RsiAction {
+    /// Register the current repair settings as the host baseline and emit a bind command.
+    Init {
+        #[arg(long)]
+        baseline: String,
+        #[arg(long)]
+        epoch: String,
+    },
+    /// Show the host's active strategy, canary and pending evaluation jobs.
+    Status,
+    /// Read one PERFITRSI host dispatch on stdin and return its receipt.
+    Dispatch,
+    /// Stage a frozen, independently measured paired evaluation from stdin.
+    StagePanel,
+    /// Forward new failure signals and drive one native PERFITRSI worker step.
+    Advance {
+        #[arg(long)]
+        engine: PathBuf,
+        #[arg(long)]
+        database: PathBuf,
+    },
+}
+
+fn rsi_input() -> Result<serde_json::Value> {
+    let mut input = String::new();
+    io::stdin()
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut input)?;
+    ensure!(
+        input.len() <= 4 * 1024 * 1024,
+        "PERFITRSI input exceeded 4 MiB"
+    );
+    Ok(serde_json::from_str(&input)?)
+}
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
@@ -203,6 +249,24 @@ fn main() -> Result<()> {
         );
     }
     match args.command {
+        Action::Rsi {
+            repository,
+            command,
+        } => {
+            let repo = s.cfg.repo(repository.as_deref())?;
+            let reply = match command {
+                RsiAction::Init { baseline, epoch } => {
+                    rsi::initialize(&s.db, repo, &s.cfg, &baseline, &epoch)?
+                }
+                RsiAction::Status => rsi::status(&s.db, repo)?,
+                RsiAction::Dispatch => rsi::dispatch(&s.db, repo, &rsi_input()?)?,
+                RsiAction::StagePanel => rsi::stage_panel(&s.db, repo, &rsi_input()?)?,
+                RsiAction::Advance { engine, database } => {
+                    rsi::advance(&s.db, repo, &engine, &database, &args.config)?
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+        }
         Action::Doctor | Action::Bootstrap => {
             for r in &s.cfg.repositories {
                 s.context(r)

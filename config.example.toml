@@ -35,6 +35,11 @@ git_user_email = "ctoloop@example.com"
 # score_command = "benchmark"  # a validation name that emits one SCORE line
 # minimize_score = false
 
+# Optional PERFITRSI runtime binding. See PERFITRSI.md before enabling.
+# [repositories.rsi]
+# tenant = "your-org"
+# project = "your-repo"
+
 # Optional commands run in production_path after the merged revision is copied.
 # They run in order and are skipped when no entries are configured. Use argv
 # arrays rather than shell strings, and keep commands idempotent because a

@@ -36,6 +36,7 @@ impl Db {
         c.execute_batch("PRAGMA journal_mode=WAL;")?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(include_str!("rsi/schema.sql"))?;
         if tx.query_row(
             "SELECT count(*) FROM pragma_table_info('runs') WHERE name='repository'",
             [],

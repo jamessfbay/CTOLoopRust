@@ -76,6 +76,7 @@ pub struct Repo {
     pub score_command: String,
     pub minimize_score: bool,
     pub github: Github,
+    pub rsi: Option<crate::rsi::Scope>,
 }
 impl Default for Repo {
     fn default() -> Self {
@@ -96,6 +97,7 @@ impl Default for Repo {
             score_command: "".into(),
             minimize_score: false,
             github: Default::default(),
+            rsi: None,
         }
     }
 }
@@ -702,6 +704,7 @@ impl Config {
         let mut names = HashSet::new();
         let mut paths = HashSet::new();
         let mut roots = HashSet::new();
+        let mut rsi_scopes = HashSet::new();
         let repo_name = regex::Regex::new(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*/[a-zA-Z0-9_.-]+$")?;
         for r in &mut c.repositories {
             if r.repository.is_empty() {
@@ -760,6 +763,18 @@ impl Config {
             }
             for p in r.frozen_paths.iter().chain(&c.automation.protected_paths) {
                 glob::Pattern::new(p)?;
+            }
+            if let Some(scope) = &r.rsi {
+                scope.validate()?;
+                ensure!(
+                    rsi_scopes.insert((scope.tenant.clone(), scope.project.clone())),
+                    "duplicate PERFITRSI project scope"
+                );
+                ensure!(
+                    w.durable() && w.independent_verifier && w.oracle.enabled
+                        && !c.automation.enable_auto_merge,
+                    "PERFITRSI requires durable delivery, frozen validation, independent verification and manual merge"
+                );
             }
             if w.governed() {
                 let names: HashSet<_> = r.validation.iter().map(|v| &v.name).collect();

@@ -9,6 +9,7 @@ mod legacy;
 pub mod process;
 pub mod production;
 pub mod queue;
+pub mod rsi;
 pub mod security;
 pub mod service;
 pub mod telegram;

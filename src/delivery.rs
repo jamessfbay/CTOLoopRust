@@ -651,6 +651,7 @@ impl Delivery<'_> {
             .unwrap_or_default();
         let rounds = if w.enabled { w.max_iterations } else { 1 };
         for attempt in stalls.len() as u64 + 1..=rounds {
+            crate::rsi::check_route(self.ctx.db, self.ctx.repo, self.ctx.run_id)?;
             let failures = attempt - 1;
             if w.enabled && w.looper.enabled && failures >= w.looper.pause_after_stalls {
                 break;

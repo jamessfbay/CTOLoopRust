@@ -231,7 +231,25 @@ impl ContextRun<'_> {
                     )?;
                 }
             }
-            ctx.process(&issue, &name, data)
+            if r.rsi.is_some()
+                && !label(&issue, &ctx.cfg.security_audit.issue_label)
+                && data["audit_started"] != true
+            {
+                let Some(route) =
+                    crate::rsi::route(ctx.db, r, id, n, data["exit_criteria"].is_array())?
+                else {
+                    return ctx.process(&issue, &name, data);
+                };
+                let mut effective = ctx.cfg.clone();
+                route.configure(&mut effective);
+                ContextRun {
+                    cfg: &effective,
+                    ..ctx
+                }
+                .process(&issue, &name, data)
+            } else {
+                ctx.process(&issue, &name, data)
+            }
         })();
         if let Err(e) = &result {
             ctx.fence()?;
@@ -283,6 +301,7 @@ impl ContextRun<'_> {
         if self.job.is_some() && data["commit_sha"].is_string() {
             return self.publish(issue, branch, string(&data["commit_sha"]), data, false);
         }
+        crate::rsi::check_route(self.db, r, self.run_id)?;
         self.fence()?;
         if !label(issue, &g.working_label) {
             let mut remove = vec![g.ready_label.as_str()];
@@ -336,6 +355,7 @@ impl ContextRun<'_> {
         if snapshot(&work.path, &head)? != tree {
             return Err(pause("candidate changed after acceptance"));
         }
+        crate::rsi::check_route(self.db, r, self.run_id)?;
         git(&work.path, &["diff", "--cached", "--check"])?;
         commit(
             r,
@@ -402,6 +422,7 @@ impl ContextRun<'_> {
                     return Err(pause("local commit changed"));
                 }
                 self.fence()?;
+                crate::rsi::check_route(self.db, r, self.run_id)?;
                 r.remote(
                     r.cwd(),
                     &["push", "origin", &format!("{sha}:refs/heads/{branch}")],
@@ -422,6 +443,7 @@ impl ContextRun<'_> {
             string(&pr["url"]).to_string()
         } else {
             self.fence()?;
+            crate::rsi::check_route(self.db, r, self.run_id)?;
             let title = clip(
                 &format!("fix: resolve #{n} {}", string(&issue["title"])),
                 240,

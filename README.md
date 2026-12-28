@@ -166,6 +166,7 @@ ctoloop workflow-status --id pr:org/repo:8
 | Synchronize a production checkout without running deployment hooks | `./update.sh org/repo` |
 | Resume a stopped issue from its saved checkpoint | `ctoloop retry-issue --id issue:org/repo:7` |
 | Resume a stopped deployment after resolving the cause | `ctoloop retry-production --id production:org/repo:8` |
+| Inspect a connected repair policy and pending evaluations | `ctoloop rsi --repository org/repo status` |
 | Configure multiple projects | Repeat `[[repositories]]` with unique checkout and worktree paths. Use `--repository org/repo` for targeted commands |
 
 ## Delivery controls
@@ -180,6 +181,24 @@ ctoloop workflow-status --id pr:org/repo:8
 - **PR status.** The watcher keeps the locally accepted commit SHA as its baseline. A different head stays in `head_changed` while the PR is open. With no production target, a merged PR is recorded as `pr-merged` in run history.
 - **Production.** A configured production target enables synchronization after merge. Use a dedicated clean checkout for fast-forward updates or a separate checkout to copy tracked files. The copy validates the destination layout and stages the tracked files before updating live paths. Untracked paths that collide with a file-to-directory or directory-to-file change stop the copy. Keep production commands idempotent. Enable `durable_update` for checkpoints and `verify_after_update` for health checks. A failed health check does not roll back files.
 - **GitHub checks.** The sample sets `github.observe_checks = false`. Older configurations that omit it still observe existing check results. No command dispatches a CI workflow. Other repositories may have their own automation triggered by pushes.
+
+### Manage repair policies with PERFITRSI
+
+Connect a repository to native PERFITRSI 0.11.0 to improve its repair policy across deliveries. CTOLoopRust continues to execute authorized Issues, validate changes and open pull requests. PERFITRSI selects and evaluates changes to the iteration limit and the point at which repair replans.
+
+1. Failed deliveries on the active policy feed new experiments. PERFITRSI freezes a candidate and compares it with the current policy using paired replay and fresh shadow observations.
+2. An independent reviewer approves the specific candidate and evidence before a canary starts. CTOLoopRust pins the selected policy per run and opens canary PRs as drafts.
+3. PERFITRSI evaluates online evidence and confirms promotion or rollback against the host's recorded policy. When a canary expires, new Issues use the active policy even if the PERFITRSI worker is offline.
+
+Set `repositories.rsi` for each repository you want to connect. Register its baseline using the native runtime and schedule `advance` alongside `ctoloop watch`. Connected repositories use durable delivery, frozen validation, independent verification and manual merge. The project's evaluator supplies real paired observations, including costs and protected metrics. [Registration example](examples/perfit-rsi.json) · [Setup, evidence contract and recovery](PERFITRSI.md)
+
+```bash
+ctoloop rsi --repository org/repo status
+RSI_TOKEN="$RSI_HOST" ctoloop rsi --repository org/repo advance \
+  --engine "$RSI_BIN" --database "$RSI_DB"
+```
+
+The local integration test drives the native runtime through replay, shadow, approval, a canary rollback and a later promotion using synthetic evidence in temporary databases. [Reproduce the integration test](PERFITRSI.md#verify-the-integration-locally)
 
 ## Migrating from CTOLoop
 

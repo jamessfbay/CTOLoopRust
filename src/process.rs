@@ -93,6 +93,9 @@ pub fn clean(exe: &str, cwd: &Path, repo: &Repo) -> Command {
         "GITHUB_TOKEN",
         "GH_CONFIG_DIR",
         crate::telegram::TOKEN_ENV,
+        "RSI_TOKEN",
+        "RSI_HOST_TOKEN",
+        "RSI_REVIEW_TOKEN",
         &repo.github.token_env,
     ] {
         if !k.is_empty() {
