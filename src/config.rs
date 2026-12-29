@@ -770,6 +770,10 @@ impl Config {
                     absolute(&mut worker.engine, root)?;
                     absolute(&mut worker.database, root)?;
                 }
+                if let Some(signing) = &mut scope.signing {
+                    absolute(&mut signing.source_signer, root)?;
+                    absolute(&mut signing.receipt_signer, root)?;
+                }
                 ensure!(
                     rsi_scopes.insert((scope.tenant.clone(), scope.project.clone())),
                     "duplicate PERFITRSI project scope"

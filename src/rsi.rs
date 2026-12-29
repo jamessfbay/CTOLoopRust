@@ -1,9 +1,10 @@
 //! CTOLoop's host for the PERFITRSI repair policy.
 mod adapter;
 mod driver;
+mod signing;
 pub use adapter::{dispatch, stage_panel, status};
-pub use driver::advance;
 pub(crate) use driver::ManagedWorker;
+pub use driver::{advance, monitor};
 
 use crate::{
     config::{Config, Repo},
@@ -24,6 +25,7 @@ pub struct Scope {
     pub tenant: String,
     pub project: String,
     pub worker: Option<WorkerConfig>,
+    pub signing: Option<signing::Signing>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -77,6 +79,9 @@ impl Scope {
                 (1..30).contains(&worker.interval_seconds),
                 "PERFITRSI worker interval must be within the 30-second observation grace period"
             );
+        }
+        if let Some(signing) = &self.signing {
+            signing.validate()?;
         }
         Ok(())
     }

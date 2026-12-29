@@ -4,12 +4,21 @@
   "project": "your-repo",
   "profile": "ctoloop-repair/v1",
   "owner": "repair-policy-owner",
+  "reviewer_id": "repair-policy-reviewer",
   "baseline": "repair-baseline-v1",
   "simulated": false,
   "budget": 12,
   "max_stalled": 3,
   "canary_percent": 10,
   "window_seconds": 86400,
+  "trust": {
+    "source_key": "<capture-public-key-hex>",
+    "receipt_key": "<receipt-public-key-hex>"
+  },
+  "limits": {
+    "monitor_seconds": 60,
+    "patch_keys": ["max_iterations", "replan_after_stalls"]
+  },
   "rules": [
     {
       "on": ["failure", "regression"],

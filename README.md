@@ -184,19 +184,19 @@ ctoloop workflow-status --id pr:org/repo:8
 
 ### Manage repair policies with PERFITRSI
 
-Connect a repository to native PERFITRSI 0.11.0 to improve its repair policy across deliveries. CTOLoopRust continues to execute authorized Issues, validate changes and open pull requests. PERFITRSI selects and evaluates changes to the iteration limit and the point at which repair replans.
+Connect a repository to native PERFITRSI 0.13.0 to improve its repair policy across deliveries. CTOLoopRust continues to execute authorized Issues, validate changes and open pull requests. PERFITRSI selects and evaluates changes to the iteration limit and the point at which repair replans.
 
 1. Failed deliveries on the active policy feed new experiments. PERFITRSI freezes a candidate and compares it with the current policy using paired replay and fresh shadow observations.
 2. An independent reviewer approves the specific candidate and evidence before a canary starts. CTOLoopRust pins the selected policy per run and opens canary PRs as drafts.
-3. PERFITRSI evaluates online evidence and confirms promotion or rollback against the host's recorded policy. When a canary expires, new Issues use the active policy even if the PERFITRSI worker is offline.
+3. Submit cumulative safety panels during longer canaries. PERFITRSI evaluates online evidence and confirms promotion or rollback against the host's recorded policy. When a canary expires, new Issues use the active policy even if the PERFITRSI worker is offline.
 
-Set `repositories.rsi` for each repository you want to connect and register its baseline once. Add `repositories.rsi.worker` to let `ctoloop watch` run the PERFITRSI scheduler. Set the host credential in the configured environment variable, then use `ctoloop doctor` and `./start.sh`. The launcher reports readiness after the startup checks pass. Connected repositories use durable delivery, frozen validation, independent verification and manual merge. The project's evaluator supplies real paired observations, including costs and protected metrics. [Registration example](examples/perfit-rsi.json) · [Setup, evidence contract and recovery](PERFITRSI.md)
+Set `repositories.rsi` for each repository you want to connect and register its baseline once. New live scopes require separate capture and receipt signers. Add `repositories.rsi.worker` to let `ctoloop watch` run the scheduler, set the host credential and use `ctoloop doctor` and `./start.sh`. The launcher reports readiness after startup checks pass. The project's evaluator supplies measured paired observations. [Registration example](examples/perfit-rsi.json) · [Setup, upgrade and evidence contract](PERFITRSI.md)
 
 ```bash
 ctoloop rsi --repository org/repo status
 ```
 
-The local integration test drives the native runtime through replay, shadow, approval, a canary rollback and a later promotion using synthetic evidence in temporary databases. [Reproduce the integration test](PERFITRSI.md#verify-the-integration-locally)
+The local integration test drives the native runtime through signed replay, shadow, approval, canary monitoring, rollback and promotion using synthetic evidence in temporary databases. [Reproduce the integration test](PERFITRSI.md#verify-the-integration-locally)
 
 ## Migrating from CTOLoop
 

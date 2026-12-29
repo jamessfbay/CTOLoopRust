@@ -1,4 +1,4 @@
-use super::{binding, scope, WorkerConfig, PROFILE};
+use super::{adapter, binding, scope, seconds, signing, WorkerConfig, PROFILE};
 use crate::{
     config::Repo,
     db::Db,
@@ -53,8 +53,8 @@ impl Engine<'_> {
         )?
         .checked()?;
         ensure!(
-            version == "rsi 0.11.0",
-            "CTOLoop PERFITRSI host expects native rsi 0.11.0"
+            version == "rsi 0.13.0",
+            "CTOLoop PERFITRSI host expects native rsi 0.13.0"
         );
         Ok(())
     }
@@ -98,6 +98,7 @@ impl<'a> ManagedWorker<'a> {
         let scope = scope(repo)?;
         let before = engine.request(&scope.command("status"))?;
         let state = &before["state"];
+        signing::check_registration(scope, state)?;
         let conn = db.conn()?;
         let bound = binding(&conn, repo)?;
         let pending = &state["job"]["request"];
@@ -165,6 +166,8 @@ fn advance_with(db: &Db, repo: &Repo, engine: &Engine<'_>, config: &Path) -> Res
     let before = engine.request(&scope.command("status"))?;
     let conn = db.conn()?;
     let bound = binding(&conn, repo)?;
+    let state = &before["state"];
+    signing::check_registration(scope, state)?;
     ensure!(
         before["state"]["epoch"] == bound.epoch && before["state"]["simulated"] == false,
         "PERFITRSI runtime and CTOLoop host have different writer epochs or modes"
@@ -194,10 +197,29 @@ fn advance_with(db: &Db, repo: &Repo, engine: &Engine<'_>, config: &Path) -> Res
             )?;
         }
     }
+    let now = seconds();
+    let awaiting = match state["phase"].as_str() {
+        Some(kind @ ("replay" | "shadow")) if state["paused"] == false => Some(kind),
+        Some("observe") if state["paused"] == false => {
+            let due = state["due"].as_i64().unwrap_or_default();
+            let grace = state["limits"]["lookup_seconds"].as_i64().unwrap_or(30);
+            (now >= due && now < due.saturating_add(grace)).then_some("observed")
+        }
+        _ => None,
+    };
+    if let Some(kind) = awaiting {
+        if !adapter::has_panel(&conn, repo, &state["snapshot"], kind)? {
+            return Ok(
+                json!({"phase":"awaiting_panel","kind":kind,"snapshot":state["snapshot"],
+                "host":super::status(db, repo)?}),
+            );
+        }
+    }
     let adapter = std::env::current_exe()?;
     let output = run(
         engine
             .command()
+            .env("RSI_ADAPTER_ENV", "HOME")
             .args(["worker", "--once"])
             .arg(engine.database)
             .args([&scope.tenant, &scope.project, PROFILE])
@@ -208,13 +230,14 @@ fn advance_with(db: &Db, repo: &Repo, engine: &Engine<'_>, config: &Path) -> Res
         "",
         60,
     )?;
-    if output.code != 0
-        && output
-            .err
-            .contains("PERFITRSI paired evaluation is awaiting a panel")
-    {
-        return Ok(json!({"phase":"awaiting_panel","host":super::status(db, repo)?}));
-    }
     let body = output.checked().context("advancing PERFITRSI")?;
     Ok(serde_json::from_str(&body)?)
+}
+
+pub fn monitor(db: &Db, repo: &Repo, input: &Value) -> Result<Value> {
+    let worker = ManagedWorker::connect(db, repo)?
+        .context("configure repositories.rsi.worker to submit monitoring panels")?;
+    let engine = worker.engine();
+    let state = engine.request(&scope(repo)?.command("status"))?;
+    engine.request(&adapter::monitor(db, repo, &state["state"], input)?)
 }

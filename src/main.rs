@@ -208,6 +208,8 @@ enum RsiAction {
     Dispatch,
     /// Stage a frozen, independently measured paired evaluation from stdin.
     StagePanel,
+    /// Submit a cumulative, independently measured canary safety panel from stdin.
+    Monitor,
     /// Forward new failure signals and drive one native PERFITRSI worker step.
     Advance {
         #[arg(long)]
@@ -261,6 +263,7 @@ fn main() -> Result<()> {
                 RsiAction::Status => rsi::status(&s.db, repo)?,
                 RsiAction::Dispatch => rsi::dispatch(&s.db, repo, &rsi_input()?)?,
                 RsiAction::StagePanel => rsi::stage_panel(&s.db, repo, &rsi_input()?)?,
+                RsiAction::Monitor => rsi::monitor(&s.db, repo, &rsi_input()?)?,
                 RsiAction::Advance { engine, database } => {
                     rsi::advance(&s.db, repo, &engine, &database, &args.config)?
                 }

@@ -44,6 +44,11 @@ git_user_email = "ctoloop@example.com"
 # database = "state/perfit-rsi.sqlite3"
 # host_token_env = "CTOLOOP_RSI_HOST_TOKEN"
 # interval_seconds = 5
+# [repositories.rsi.signing]
+# source_key = "<capture-public-key-hex>"
+# receipt_key = "<receipt-public-key-hex>"
+# source_signer = "/opt/perfit-rsi/bin/sign-source"
+# receipt_signer = "/opt/perfit-rsi/bin/sign-receipt"
 
 # Optional commands run in production_path after the merged revision is copied.
 # They run in order and are skipped when no entries are configured. Use argv

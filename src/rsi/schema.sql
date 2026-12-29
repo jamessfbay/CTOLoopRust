@@ -41,3 +41,16 @@ CREATE TABLE IF NOT EXISTS rsi_panels (
 CREATE TABLE IF NOT EXISTS rsi_feedback (
     run_id INTEGER PRIMARY KEY REFERENCES rsi_routes(run_id)
 );
+CREATE TABLE IF NOT EXISTS rsi_worker_fence (
+    repository TEXT NOT NULL,
+    epoch TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    PRIMARY KEY (repository, epoch)
+);
+CREATE TABLE IF NOT EXISTS rsi_panel_usage (
+    repository TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    usage TEXT NOT NULL,
+    PRIMARY KEY (repository, snapshot, kind)
+);

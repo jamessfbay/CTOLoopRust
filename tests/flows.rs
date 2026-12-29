@@ -464,6 +464,13 @@ fn perfit_canary_pins_policy_and_reconciles_a_draft_after_expiration() {
     let receipt = rsi::dispatch(&f.db, repo, &job).unwrap();
     assert_eq!(receipt["canary"], "candidate");
     assert_eq!(rsi::dispatch(&f.db, repo, &job).unwrap(), receipt);
+    job["worker_fence"] = json!(5);
+    assert_eq!(rsi::dispatch(&f.db, repo, &job).unwrap(), receipt);
+    job["worker_fence"] = json!(4);
+    assert!(rsi::dispatch(&f.db, repo, &job)
+        .unwrap_err()
+        .to_string()
+        .contains("stale PERFITRSI worker fence"));
     f.write("crash-after-pr", "");
     let delivery = f.go();
     f.expect(JOB, "pending");
