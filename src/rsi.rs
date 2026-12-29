@@ -323,3 +323,56 @@ pub(crate) fn check_route(db: &Db, repo: &Repo, run: i64) -> Result<()> {
     }
     Ok(())
 }
+
+/// Only export typed fields. Logs, credentials, prompts, repository contents
+/// and the human-readable failure detail stay on the delivery host.
+pub fn learning_event(db: &Db, repo: &Repo, run: i64) -> Result<Value> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let bound = binding(&tx, repo)?;
+    let scope = scope(repo)?;
+    let (issue, version, started, raw, stalled): (i64, String, i64, String, bool) = tx
+        .query_row(
+            "SELECT p.issue,p.version,p.started,p.policy,r.status='needs_input'
+         FROM rsi_routes p JOIN runs r ON r.id=p.run_id AND r.repository=p.repository
+         AND r.issue_number=p.issue WHERE p.repository=? AND p.run_id=? AND p.round IS NULL
+         AND (r.status='failed' OR (r.status='needs_input' AND r.detail LIKE '%stopped after %'))",
+            params![repo.repository, run],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .context("expected a failed non-canary delivery in the selected repository")?;
+    let policy: Policy = serde_json::from_str(&raw)?;
+    policy.validate()?;
+    let saved: String = tx.query_row(
+        "SELECT policy FROM rsi_versions WHERE repository=? AND version=?",
+        params![repo.repository, version],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        policy == serde_json::from_str::<Policy>(&saved)?,
+        "run policy does not match host version"
+    );
+    Ok(
+        json!({"schema":"ctoloop.learning/v1", "repository":repo.repository,
+        "tenant":scope.tenant,"project":scope.project,"profile":PROFILE,"epoch":bound.epoch,
+        "run_id":run,"issue":issue,"started":started,"version":version,"policy":policy,
+        "failure_type":if stalled {"repair_stalled"} else {"workflow_step_error"}}),
+    )
+}
+
+pub fn learning_queue(db: &Db, repo: &Repo, after: i64) -> Result<Value> {
+    ensure!(after >= 0, "invalid learning cursor");
+    let conn = db.conn()?;
+    let scope = scope(repo)?;
+    binding(&conn, repo)?;
+    let mut stmt=conn.prepare(
+        "SELECT p.run_id FROM rsi_routes p JOIN runs r ON r.id=p.run_id AND r.repository=p.repository
+         AND r.issue_number=p.issue JOIN rsi_binding b ON b.repository=p.repository AND p.version=b.active
+         WHERE p.repository=? AND p.run_id>? AND p.round IS NULL AND
+         (r.status='failed' OR (r.status='needs_input' AND r.detail LIKE '%stopped after %'))
+         ORDER BY p.run_id LIMIT 50")?;
+    let ids = stmt
+        .query_map(params![repo.repository, after], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"tenant":scope.tenant,"project":scope.project,"runs":ids}))
+}

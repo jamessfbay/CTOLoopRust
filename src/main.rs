@@ -202,6 +202,16 @@ enum RsiAction {
         #[arg(long)]
         epoch: String,
     },
+    /// Page through failed deliveries on the current baseline, excluding canaries.
+    LearningQueue {
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
+    /// Export a scoped, redacted repair failure for NOX learning.
+    LearningEvent {
+        #[arg(long)]
+        run_id: i64,
+    },
     /// Show the host's active strategy, canary and pending evaluation jobs.
     Status,
     /// Read one PERFITRSI host dispatch on stdin and return its receipt.
@@ -260,6 +270,8 @@ fn main() -> Result<()> {
                 RsiAction::Init { baseline, epoch } => {
                     rsi::initialize(&s.db, repo, &s.cfg, &baseline, &epoch)?
                 }
+                RsiAction::LearningQueue { after } => rsi::learning_queue(&s.db, repo, after)?,
+                RsiAction::LearningEvent { run_id } => rsi::learning_event(&s.db, repo, run_id)?,
                 RsiAction::Status => rsi::status(&s.db, repo)?,
                 RsiAction::Dispatch => rsi::dispatch(&s.db, repo, &rsi_input()?)?,
                 RsiAction::StagePanel => rsi::stage_panel(&s.db, repo, &rsi_input()?)?,
