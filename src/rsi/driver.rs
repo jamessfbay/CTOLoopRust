@@ -53,8 +53,8 @@ impl Engine<'_> {
         )?
         .checked()?;
         ensure!(
-            version == "rsi 0.13.0",
-            "CTOLoop PERFITRSI host expects native rsi 0.13.0"
+            version == "rsi 0.13.0" || version == "rsi 0.15.0",
+            "CTOLoop PERFITRSI host expects native rsi 0.13.0 or 0.15.0"
         );
         Ok(())
     }

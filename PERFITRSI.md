@@ -1,6 +1,6 @@
 # PERFITRSI repair policy runtime
 
-CTOLoopRust is a host for native [PERFITRSI 0.13.0](https://github.com/jamessfbay/PERFITRSI/blob/cf5418f89fa2d00e7e61a6c323d5ffcb954cdf2f/RUNTIME.md). PERFITRSI owns experiment rounds, evaluation thresholds, budget, approvals and release decisions. CTOLoopRust executes authorized GitHub Issues and records their policy versions and outcomes.
+CTOLoopRust hosts native [PERFITRSI](https://github.com/jamessfbay/PERFITRSI/blob/main/RUNTIME.md). PERFITRSI owns experiment rounds, evaluation thresholds, budget, approvals and release decisions. CTOLoopRust executes authorized GitHub Issues and records their policy versions and outcomes.
 
 | Stage | Host behavior |
 | --- | --- |
@@ -14,7 +14,7 @@ The selected policy controls `max_iterations` and `replan_after_stalls`. The las
 
 ## Register a repository
 
-Use the compiled native `rsi 0.13.0` binary, built with stable Rust 1.89 or later. Keep the SQLite database and CTOLoop state directory on a persistent filesystem private to the operator. The configured repository needs durable delivery, frozen validation, independent verification and manual merge. Existing delivery checkpoints finish under their original policy.
+Use native `rsi 0.15.0` or the previously supported `rsi 0.13.0` with the single-command runtime interface. Rebuild the host and run `python3 tests/perfit_runtime.py target/debug/ctoloop ../PERFITRSI/target/release/rsi` before rollout. Keep the SQLite database and CTOLoop state directory on a persistent filesystem private to the operator. The configured repository needs durable delivery, frozen validation, independent verification and manual merge. Existing delivery checkpoints finish under their original policy.
 
 ```toml
 [repositories.rsi]
