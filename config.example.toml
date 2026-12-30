@@ -85,6 +85,13 @@ timeout_seconds = 3600
 sandbox = "workspace-write"
 approval_policy = "never"
 
+## Optional: only the named repository's PR reviews and CI diagnosis use this
+## trusted profile. A network backend receives PR diffs / bounded CI logs.
+# [codex.read_only_runner]
+# repository = "example/repair"
+# binary = "/srv/LLM-Runner/target/release/llm-runner"
+# config = "/etc/runner/repair.json"
+
 # Optional gstack workflow layer. CTOLoop remains responsible for worktrees,
 # protected paths, validation, commits, pushes, pull requests, and deployment.
 # Install gstack for Codex first, then enable this section.

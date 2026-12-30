@@ -40,6 +40,21 @@ The CLI also offers read-only PR review, diagnosis of failed GitHub Actions runs
 
 ## How it works
 
+An optional `[codex.read_only_runner]` profile in [the configuration example](config.example.toml)
+routes only the named repository's PR review and CI diagnosis to LLM-Runner v1.
+The profile must bind `["ctoloop", "owner/repo"]` and the configured model, with
+`review` and `diagnosis` enabled. Use only an approved backend: diffs, issue data,
+skills and bounded CI logs can leave the host. Runner failure does not silently
+fall back to another model. CTOLoop retains response validation, implementation,
+independent checks, PR publication and deployment control.
+
+For independent evaluation, join the host's execution_results row with the
+offline `llm-runner evidence` export using runner_request_id and runner_binding.
+Check runner_receipt_sha256, runner_output_sha256 and runner_usage_tokens
+against that export. The legacy output_sha256 hashes the complete CLI text,
+not the structured output. Token counts are not dollar costs. Never treat the
+model's verdict as an independent CI result.
+
 ```mermaid
 flowchart TD
     A[Ready issue] --> B[Check author and labels]

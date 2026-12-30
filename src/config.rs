@@ -352,8 +352,17 @@ impl Default for Scheduler {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ReadOnlyRunner {
+    pub repository: String,
+    pub binary: PathBuf,
+    pub config: PathBuf,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Codex {
+    pub read_only_runner: Option<ReadOnlyRunner>,
     pub executable: String,
     pub model: String,
     pub timeout_seconds: u64,
@@ -363,6 +372,7 @@ pub struct Codex {
 impl Default for Codex {
     fn default() -> Self {
         Self {
+            read_only_runner: None,
             executable: "codex".into(),
             model: "".into(),
             timeout_seconds: 3600,
@@ -650,6 +660,16 @@ impl Config {
                 && c.codex.approval_policy == "never",
             "unsupported sandbox or approval policy"
         );
+        if let Some(r) = &c.codex.read_only_runner {
+            ensure!(
+                r.binary.is_absolute()
+                    && r.config.is_absolute()
+                    && c.repositories
+                        .iter()
+                        .any(|repo| repo.repository == r.repository),
+                "runner requires absolute paths and a configured repository"
+            );
+        }
         c.scheduler.poll_seconds = c.scheduler.poll_seconds.max(10);
         c.scheduler.max_parallel_repositories = c.scheduler.max_parallel_repositories.max(1);
         absolute(&mut c.gstack.skill_root, root)?;
