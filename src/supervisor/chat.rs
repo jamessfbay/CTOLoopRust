@@ -50,6 +50,7 @@ struct Question {
     bot: i64,
     owner: i64,
     text: String,
+    image: Option<std::path::PathBuf>,
 }
 
 fn snapshot(s: &Service) -> Result<String> {
@@ -68,7 +69,8 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
     let mut db = s.db.conn()?;
     let Some(q) = db
         .query_row(
-            "SELECT id,bot,owner,question FROM supervisor_questions ORDER BY id LIMIT 1",
+            "SELECT id,bot,owner,question,path FROM supervisor_questions
+             LEFT JOIN supervisor_images ON question_id=id ORDER BY id LIMIT 1",
             [],
             |r| {
                 Ok(Question {
@@ -76,6 +78,7 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
                     bot: r.get(1)?,
                     owner: r.get(2)?,
                     text: r.get(3)?,
+                    image: r.get::<_, Option<String>>(4)?.map(Into::into),
                 })
             },
         )
@@ -106,6 +109,7 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
     }
     let direct = s.cfg.supervisor.direct_master;
     let mut release = None;
+    let mut progress_id = None;
     let (prompt, mode, timeout) = if direct {
         // Claim before starting a tool-capable turn. A crash must not re-run a mutation.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -113,6 +117,11 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
             "INSERT INTO supervisor_active_turn VALUES(1,?,?)",
             params![q.bot, q.owner],
         )?;
+        tx.execute(
+            "INSERT INTO supervisor_progress(bot,owner) VALUES(?,?)",
+            params![q.bot, q.owner],
+        )?;
+        progress_id = Some(tx.last_insert_rowid());
         if s.cfg.supervisor.publish.enabled {
             release = Some(publish::Tool::bind(&tx, &s.config_path, &q.text)?);
         }
@@ -145,7 +154,11 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
         mode,
         timeout,
         &|| STOP.load(Ordering::Relaxed),
-        release.as_ref(),
+        progress_id.map(|id| codex::DirectTurn {
+            release: release.as_ref(),
+            progress: progress::Observer::new(&db, id),
+            image: q.image.as_deref(),
+        }),
     );
     if STOP.load(Ordering::Relaxed) {
         return Ok(false);
@@ -179,7 +192,11 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
             params![q.bot, q.owner, part],
         )?;
     }
-    if direct {
+    if let Some(id) = progress_id {
+        tx.execute(
+            "UPDATE supervisor_progress SET final_notice=?,next_at=0 WHERE id=?",
+            params![tx.last_insert_rowid(), id],
+        )?;
         tx.execute("DELETE FROM supervisor_release_context", [])?;
         tx.execute("DELETE FROM supervisor_active_turn", [])?;
     } else {

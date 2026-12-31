@@ -1,0 +1,439 @@
+{
+  "plan": {
+    "schema": "optimizer-evolution/v1",
+    "panel": "2f5b9096a3c0442ac2c57c3da9b1aa9ad24b6300f801e7ca5eddea5d5d736c0b",
+    "versions": {
+      "source": "f19484f41f8d6f2ef84e24586c22be51dd6c43db6afad605e39916715d24549d",
+      "graph": "8872a407a830b929aa2bec4f4f3ef9c894e5030c841a091ffd6c2e24b5f08675",
+      "grants": "d51ab3531c3e3ac3ba614cd1496b8754a1f40f0fece0b9e72001b408f023316f",
+      "lineage": "92f6c69bb307e0a66912bca82caf955ca6da402a000fed98c9aaf42d0a0d1068",
+      "runner": "5ce8423c0eda1cba880f8021d932d38432e3654dc409747a08de851142113254",
+      "audit": "df917e3eaef9328efe3740709ea1d9536f29ff064cf37c2920d35eff06c8fe17",
+      "gate": "911b0086a5021bcd323bc8f6e056dd585e50df4fdc7dd8fd45809cf79dc632bb",
+      "kernel": "e1937eddab297631a79d52b09ce6592ad607333674f8176cbca0dc7d77c271bf",
+      "shared": "a0d1ef99ab7e35e498f464cf87c1eb42651e25e0550640c886c9afab0ff19944",
+      "pool": "46327cc9c16467bfd5208cf7370a32b39aa66e46847a9efafb09c0368d31c4ad",
+      "receipt": "7bb555eaaf75847f8c527081c6215302731b71ba4b509967f8192f57e6abb6a6",
+      "learner": "1e4b0bc336de0c92ea108f193739324c233baf6aa3d186f22669f07e2859202b",
+      "learner_manifest": "4af693e97570bac367999d2ff246b48dce7da885f1678533da2fe36856ae4e56",
+      "learner_lock": "950b919de2e6b998d865dec911502065f6008a5f04506eb3b678aded9ab9084b",
+      "transport": "5700aef78a8c0656b07b7d2791f93576a6500ffade755baff71303157e939426",
+      "bindings": "85b6e28df8712f942f3e8038a80a57dae0ca9fe50913095eb711cfc60cafc753"
+    },
+    "optimizer": "5700aef78a8c0656b07b7d2791f93576a6500ffade755baff71303157e939426",
+    "evaluator": "447388d5d2b8180d25c4553fb34ce6bbb26f66d3d37e9b9e8f349162bcf2fe63",
+    "rounds": 3,
+    "rules": 6,
+    "objective": "paired hits at 20/21 parent history or less",
+    "production_authorized": false
+  },
+  "campaign": "c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff",
+  "rounds": [
+    {
+      "attempt": 1,
+      "start": 1325376000,
+      "end": 1335830400,
+      "previous": "c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff",
+      "blind": "016eac986fdd2b4418caff06f5750097db2b58688d46957b8d4fccaa43ada109",
+      "parent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "proposal": {
+        "parent_score": 33,
+        "production_authorized": false,
+        "proposals": 36,
+        "schedule": [
+          11,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "score": 39,
+        "validation_cases": 84
+      },
+      "history": {
+        "original": 305,
+        "parent": 305,
+        "matched": 290,
+        "candidate": 290
+      },
+      "comparisons": {
+        "original": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 111,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 70,
+          "candidate_hits": 70,
+          "changed": 0,
+          "paired_scores": "fdd21d25414b8d6bd6e7866bf4558c6912e47b71c8e68c1d5be3399491e1ae51",
+          "production_authorized": false
+        },
+        "parent": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 111,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 70,
+          "candidate_hits": 70,
+          "changed": 0,
+          "paired_scores": "fdd21d25414b8d6bd6e7866bf4558c6912e47b71c8e68c1d5be3399491e1ae51",
+          "production_authorized": false
+        },
+        "matched": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 111,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 70,
+          "candidate_hits": 70,
+          "changed": 0,
+          "paired_scores": "fdd21d25414b8d6bd6e7866bf4558c6912e47b71c8e68c1d5be3399491e1ae51",
+          "production_authorized": false
+        }
+      },
+      "blockers": [
+        "original",
+        "parent",
+        "matched"
+      ],
+      "production_authorized": false,
+      "generation": 0,
+      "streak": 0,
+      "incumbent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "receipt": "cef68289312ebf9f2714cd51c957aacc4518527afb882ab13e00f97ecbc10a36"
+    },
+    {
+      "attempt": 2,
+      "start": 1335830400,
+      "end": 1346457600,
+      "previous": "cef68289312ebf9f2714cd51c957aacc4518527afb882ab13e00f97ecbc10a36",
+      "blind": "08417502196bb1eb3d2ad8f5e4b46836dd3cfe49f99834a362a7bdcfab6a28ca",
+      "parent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "proposal": {
+        "parent_score": 60,
+        "production_authorized": false,
+        "proposals": 35,
+        "schedule": [
+          6,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "score": 70,
+        "validation_cases": 84
+      },
+      "history": {
+        "original": 416,
+        "parent": 416,
+        "matched": 396,
+        "candidate": 396
+      },
+      "comparisons": {
+        "original": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "losses",
+              "worst_group_regression",
+              "not_significant"
+            ],
+            "wins": 6,
+            "losses": 5,
+            "cases": 123,
+            "groups": 18,
+            "winning_groups": 4,
+            "losing_groups": 3,
+            "worst_group_delta": -0.14285714285714285,
+            "p_value": 0.5,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 112,
+          "candidate_hits": 113,
+          "changed": 105,
+          "paired_scores": "e36989d686a7bd1d9a2d32c7d8d16417edeaae5f5ac9981300eb9cdc0a5c750e",
+          "production_authorized": false
+        },
+        "parent": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "losses",
+              "worst_group_regression",
+              "not_significant"
+            ],
+            "wins": 6,
+            "losses": 5,
+            "cases": 123,
+            "groups": 18,
+            "winning_groups": 4,
+            "losing_groups": 3,
+            "worst_group_delta": -0.14285714285714285,
+            "p_value": 0.5,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 112,
+          "candidate_hits": 113,
+          "changed": 105,
+          "paired_scores": "e36989d686a7bd1d9a2d32c7d8d16417edeaae5f5ac9981300eb9cdc0a5c750e",
+          "production_authorized": false
+        },
+        "matched": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "losses",
+              "worst_group_regression",
+              "not_significant"
+            ],
+            "wins": 6,
+            "losses": 5,
+            "cases": 123,
+            "groups": 18,
+            "winning_groups": 4,
+            "losing_groups": 3,
+            "worst_group_delta": -0.14285714285714285,
+            "p_value": 0.5,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 112,
+          "candidate_hits": 113,
+          "changed": 105,
+          "paired_scores": "e36989d686a7bd1d9a2d32c7d8d16417edeaae5f5ac9981300eb9cdc0a5c750e",
+          "production_authorized": false
+        }
+      },
+      "blockers": [
+        "original",
+        "parent",
+        "matched"
+      ],
+      "production_authorized": false,
+      "generation": 0,
+      "streak": 0,
+      "incumbent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "receipt": "5ce96a4e2ea92b6274c932b0d57d8099ecd6dd4d596fea049386278e2d6d13fe"
+    },
+    {
+      "attempt": 3,
+      "start": 1346457600,
+      "end": 1356998400,
+      "previous": "5ce96a4e2ea92b6274c932b0d57d8099ecd6dd4d596fea049386278e2d6d13fe",
+      "blind": "7576d40d674f97cef2a51771c3f65c0fc75d9888619043cee2442e567d7c1971",
+      "parent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "proposal": {
+        "parent_score": 76,
+        "production_authorized": false,
+        "proposals": 34,
+        "schedule": [
+          8,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "score": 77,
+        "validation_cases": 84
+      },
+      "history": {
+        "original": 539,
+        "parent": 539,
+        "matched": 513,
+        "candidate": 513
+      },
+      "comparisons": {
+        "original": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 116,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 97,
+          "candidate_hits": 97,
+          "changed": 0,
+          "paired_scores": "8aaa9e16b924ab98841d157f9f17f9e4621cd4319c3dab17321462149e152061",
+          "production_authorized": false
+        },
+        "parent": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 116,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 97,
+          "candidate_hits": 97,
+          "changed": 0,
+          "paired_scores": "8aaa9e16b924ab98841d157f9f17f9e4621cd4319c3dab17321462149e152061",
+          "production_authorized": false
+        },
+        "matched": {
+          "gate": {
+            "decision": "hold",
+            "blockers": [
+              "insufficient_group_support",
+              "insufficient_discordant_pairs",
+              "no_net_gain",
+              "not_significant"
+            ],
+            "wins": 0,
+            "losses": 0,
+            "cases": 116,
+            "groups": 18,
+            "winning_groups": 0,
+            "losing_groups": 0,
+            "worst_group_delta": 0.0,
+            "p_value": 1.0,
+            "adjusted_p_value": 1.0,
+            "production_authorized": false
+          },
+          "parent_hits": 97,
+          "candidate_hits": 97,
+          "changed": 0,
+          "paired_scores": "8aaa9e16b924ab98841d157f9f17f9e4621cd4319c3dab17321462149e152061",
+          "production_authorized": false
+        }
+      },
+      "blockers": [
+        "original",
+        "parent",
+        "matched"
+      ],
+      "production_authorized": false,
+      "generation": 0,
+      "streak": 0,
+      "incumbent": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "receipt": "441f0eba35b004f4b97ee2371b6c5c43c54014e3a6c4430b6013bdd738096f64"
+    }
+  ],
+  "offline_generations": 0,
+  "three_consecutive": false,
+  "mode": "offline",
+  "production_authorized": false,
+  "l5_verified": false,
+  "release": "not_requested",
+  "public_fixture": true
+}

@@ -4,11 +4,27 @@ set -eu
 [[ -z "${CTOLOOP_TELEGRAM_BOT_TOKEN+x}" ]]
 config=$(cat)
 payload=""
+output=""
+last=""
 for arg in "$@"; do
+  if [[ $last == --output ]]; then output=$arg; fi
+  last=$arg
   [[ "$arg" != @* ]] || payload=$(cat "${arg#@}")
 done
 
 case "$config" in
+  */getFile\")
+    printf '%s\n' "$payload" >> "$FIX/file-requests"
+    case "$payload" in
+      *'"sheet"'*) path=documents/file_1.xlsx ;;
+      *'"large"'*) path=photos/file_1.jpg ;;
+      *'"csv"'*) path=documents/file_2.csv ;;
+      *) path=../bad ;;
+    esac
+    printf '{"ok":true,"result":{"file_path":"%s"}}\n' "$path" ;;
+  */documents/file_1.xlsx\") printf 'PK\003\004\000xyz' > "$output" ;;
+  */photos/file_1.jpg\") printf '\377\330\377mock' > "$output" ;;
+  */documents/file_2.csv\") printf 'id,value\n1,READ_FROM_CSV_4926\n' > "$output" ;;
   */getMe\") echo '{"ok":true,"result":{"id":901,"username":"ctoloop_test_bot"}}' ;;
   */getUpdates\")
     printf '%s\n' "$payload" >> "$FIX/telegram-requests"
@@ -22,7 +38,17 @@ case "$config" in
       echo '{"ok":false,"error_code":429,"parameters":{"retry_after":45}}'
     else
       printf '%s\n' "$payload" >> "$FIX/telegram-sent"
-      echo '{"ok":true,"result":{"message_id":1}}'
+      if [[ $payload == *'"disable_notification":true'* ]]; then
+        echo '{"ok":true,"result":{"message_id":707}}'
+      else
+        echo '{"ok":true,"result":{"message_id":1}}'
+      fi
     fi ;;
+  */editMessageText\")
+    printf '%s\n' "$payload" >> "$FIX/telegram-edited"
+    echo '{"ok":true,"result":{"message_id":707}}' ;;
+  */deleteMessage\")
+    printf '%s\n' "$payload" >> "$FIX/telegram-deleted"
+    echo '{"ok":true,"result":true}' ;;
   *) exit 3 ;;
 esac

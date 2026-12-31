@@ -1,5 +1,7 @@
 mod activity;
 mod commands;
+mod progress;
+mod uploads;
 
 use crate::{
     config::Telegram,
@@ -85,6 +87,12 @@ impl Api {
         let response: V = serde_json::from_str(&output.text)
             .map_err(|_| anyhow::anyhow!("Telegram {method} returned invalid JSON"))?;
         if response["ok"] != true {
+            if method == "deleteMessage"
+                && response["error_code"] == 400
+                && response["description"] == "Bad Request: message to delete not found"
+            {
+                return Ok(json!(true));
+            }
             return Err(ApiError {
                 method,
                 code: response["error_code"].as_i64().unwrap_or_default(),
@@ -219,12 +227,21 @@ impl Bot<'_> {
             if offset.is_some_and(|current| next <= current) {
                 continue;
             }
-            // Commit a plain-text command and its inbox cursor together.
+            // Do not hold a SQLite write lock during the Telegram download.
+            let attachment = self.attachment(&db, &update["message"])?;
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let plain = self.service.cfg.supervisor.enabled
                 && (self.service.cfg.supervisor.direct_master
                     || string(&update["message"]["text"]).trim() != "/id");
-            if plain {
+            if let Some(upload) = attachment {
+                crate::supervisor::ingest_attachment(
+                    self.service,
+                    &tx,
+                    self.id,
+                    &update["message"],
+                    upload,
+                )?;
+            } else if plain {
                 crate::supervisor::ingest(self.service, &tx, self.id, &update["message"])?;
             }
             tx.execute(
@@ -344,6 +361,7 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
         bot.receive(0)?;
         bot.deliver_missions()?;
         if service.cfg.supervisor.enabled {
+            bot.deliver_progress()?;
             return Ok(());
         }
         bot.poll_activity()?;
@@ -376,6 +394,9 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
             eprintln!("telegram mission notifications: {error}");
         }
         if service.cfg.supervisor.enabled {
+            if let Err(error) = bot.deliver_progress() {
+                eprintln!("telegram temporary status: {error}");
+            }
             continue;
         }
         if checked.is_none_or(|t| t.elapsed() >= interval) {

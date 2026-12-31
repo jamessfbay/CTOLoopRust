@@ -6,6 +6,7 @@ mod control;
 mod intent;
 mod login;
 mod messages;
+mod progress;
 mod publish;
 mod round;
 mod workspace;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
 pub use messages::ingest;
+pub(crate) use messages::{ingest_attachment, private_sender};
 pub use publish::serve_tool;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -464,6 +466,12 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
     )?;
     tx.execute("INSERT INTO mission_notices(bot,owner,message)
         SELECT bot,owner,'上次 Codex 会话被中断，操作可能已部分执行。请检查后再继续，未自动重跑。' FROM supervisor_active_turn",[])?;
+    tx.execute(
+        "UPDATE supervisor_progress SET final_notice=(SELECT max(id) FROM mission_notices
+         WHERE bot=supervisor_progress.bot AND owner=supervisor_progress.owner AND mission IS NULL),
+         next_at=0 WHERE final_notice IS NULL",
+        [],
+    )?;
     tx.execute("DELETE FROM supervisor_release_context", [])?;
     tx.execute("DELETE FROM supervisor_active_turn", [])?;
     tx.execute(

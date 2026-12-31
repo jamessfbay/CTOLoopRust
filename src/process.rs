@@ -61,6 +61,16 @@ pub fn run_cancellable(
     timeout: u64,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Output> {
+    run_observed(c, input, timeout, cancelled, |_| {})
+}
+
+pub(crate) fn run_observed(
+    c: &mut Command,
+    input: &str,
+    timeout: u64,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    mut observe: impl FnMut(&File),
+) -> Result<Output> {
     ensure!(!cancelled(), "command cancelled");
     c.env_remove("CTOLOOP_READY_FILE");
     for (name, _) in std::env::vars_os() {
@@ -86,6 +96,7 @@ pub fn run_cancellable(
         reaped: false,
     };
     let t = Instant::now();
+    let mut last_poll = t;
     let code = loop {
         ensure!(!cancelled(), "command cancelled");
         if let Some(s) = group.child.try_wait()? {
@@ -94,6 +105,10 @@ pub fn run_cancellable(
         }
         if t.elapsed() >= Duration::from_secs(timeout) {
             break 124;
+        }
+        if last_poll.elapsed() >= Duration::from_millis(400) {
+            observe(&out);
+            last_poll = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(10));
     };

@@ -1,87 +1,77 @@
-"""Bounded search over *how* to generate a six-rule KEE search program.
-
-The worker receives settled examples only. No outer evaluation rows, case
-IDs, grants, scores, or journal path are part of its input.
-"""
-from functools import cache
-from importlib.util import module_from_spec, spec_from_file_location
+"""JSON adapter for the native offline learner. No Python learning fallback."""
+from hashlib import sha256
 import json
 from pathlib import Path
-import sys
+import subprocess
 
-
-BASE = tuple(range(6))
+ROOT = Path(__file__).resolve().parents[1] / "engines/kee-search"
+BINARY = ROOT / "target/release/kee-search"
+SOURCES = (ROOT / "src/bin/kee-search.rs", ROOT / "Cargo.toml", ROOT / "Cargo.lock")
+BUDGET = 6
+BASE = tuple(range(BUDGET))
 FOLDS = (84, 56, 28)
 MIN_ROWS = 168 + max(FOLDS)
 
 
 def neighbors(parent, rejected):
-    """One edit to an inherited schedule. Slots 6..11 generate adaptive rules."""
-    if (len(parent) != 6 or len(set(parent)) != 6
-            or any(type(i) is not int or not 0 <= i < 12 for i in parent)):
-        raise ValueError("invalid optimizer")
-    return [child for slot in BASE for gene in range(12) if gene not in parent
-            if (child := parent[:slot] + (gene,) + parent[slot+1:]) not in rejected]
+    return [tuple(row) for row in _run("neighbors", parent=parent, rejected=sorted(rejected))]
 
 
-def compile_rules(kee, lesson, schedule):
-    pool = lesson["parent"] + lesson["candidate"]
-    # Different operators may generate identical rules. Use KEE's deterministic
-    # repair grammar, just as in the original bounded proposal path.
-    return kee.revise([pool[i] for i in schedule], ())
+def compile_rules(lesson, schedule):
+    return _rules(_run("compile", parent=lesson["parent"],
+                       candidate=lesson["candidate"], schedule=schedule))
 
 
-def batch_search(kee, train, queries, programs):
-    """Share identical rule evaluations ONLY inside one immutable split."""
-    @cache
-    def score(rule):
-        return kee._score(train, rule)
+def check_worker():
+    if not BINARY.is_file():
+        raise RuntimeError("Run cargo build --locked --release --manifest-path engines/kee-search/Cargo.toml")
+    expected = sha256(b"".join(path.read_bytes() for path in SOURCES)).hexdigest()
+    actual = subprocess.check_output([BINARY, "--source-id"], text=True, env={}, timeout=10)
+    if actual.strip() != expected:
+        raise RuntimeError("Stale kee-search binary. Rebuild the locked release target.")
 
-    @cache
-    def predict(rule):
-        return kee.predict(train, queries, rule)
 
-    results = []
-    for program in programs:
-        scores = [score(rule) for rule in program]
-        rule = program[scores.index(max(scores))]
-        results.append(dict(rule=rule, scores=scores, choices=predict(rule)))
+def _run(op, **data):
+    check_worker()
+    result = subprocess.run([BINARY], input=json.dumps(dict(op=op, **data), allow_nan=False),
+                            capture_output=True, text=True, timeout=120, env={})
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "native learner failed")
+    return json.loads(result.stdout)
+
+
+def _rules(items):
+    return [(tuple(fields), horizon, weight) for fields, horizon, weight in items]
+
+
+def predict(training, queries, rule):
+    return _run("predict", history=training, queries=queries, rule=rule)
+
+
+def revise(program, failures):
+    return _rules(_run("revise", program=program, failures=failures))
+
+
+def propose(history, parent=None, failures=()):
+    lesson = _run("propose", history=history, parent=parent, failures=failures)
+    lesson["parent"] = parent if parent is not None else _rules(lesson["parent"])
+    lesson["candidate"] = _rules(lesson["candidate"])
+    lesson["folds"] = list(map(tuple, lesson["folds"]))
+    return lesson
+
+
+def batch_search(history, queries, programs):
+    results = _run("search", history=history, queries=queries, programs=programs)
+    for result, program in zip(results, programs, strict=True):
+        # Preserve the caller's list/tuple representation of the winning rule.
+        winner, = _rules([result["rule"]])
+        result["rule"] = program[_rules(program).index(winner)]
     return results
 
 
-def propose(kee, history, parent, rejected, *, cached=True):
-    if len(history) < MIN_ROWS:
-        raise ValueError("insufficient history for three nested folds")
-    schedules = [parent, *neighbors(parent, rejected)]
-    if len(schedules) == 1:
-        raise ValueError("no remaining optimizer")
-    totals = [0] * len(schedules)
-    for offset in FOLDS:
-        train = history[:-offset]
-        valid = history[-offset:][:28]
-        queries = [dict(context=row["context"]) for row in valid]
-        lesson = kee.propose(train)
-        programs = [compile_rules(kee, lesson, s) for s in schedules]
-        if cached:
-            predictions = batch_search(kee, train, queries, programs)
-        else:
-            predictions = [kee.search(train, queries, p) for p in programs]
-        for i, result in enumerate(predictions):
-            totals[i] += sum(row["rewards"][choice] for row, choice in
-                             zip(valid, result["choices"], strict=True))
-    # On ties take the first edit in the fixed enumeration, never look at
-    # outer outcomes. Lack of an inner improvement blocks inheritance.
-    best = max(range(1, len(schedules)), key=totals.__getitem__)
-    return dict(schedule=schedules[best], parent_score=totals[0],
-                score=totals[best], proposals=len(schedules)-1,
-                validation_cases=84, production_authorized=False)
+def search(history, queries, program):
+    return batch_search(history, queries, [program])[0]
 
 
-if __name__ == "__main__":
-    source = Path(__file__).resolve().parents[2] / "LLM-KEE/tools/search_lesson.py"
-    spec = spec_from_file_location("search_lesson", source)
-    learner = module_from_spec(spec)
-    spec.loader.exec_module(learner)
-    request = json.load(sys.stdin)
-    print(json.dumps(propose(learner, request["history"], tuple(request["parent"]),
-                             {tuple(s) for s in request["rejected"]})))
+def optimize(history, parent, rejected, *, cached=True):
+    return _run("optimize", history=history, parent=parent, rejected=sorted(rejected), cached=cached)

@@ -6,10 +6,15 @@ import json
 from pathlib import Path
 import sys
 
+if __package__:
+    from .kee_engines import NativeEngines
+else:
+    from kee_engines import NativeEngines
+
 
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parent
-LOCK = "df0eb22f473e1c3e5082cd3f3884442e60293f22975cb7d203a6d11b0688f3b8"
+LOCK = "7d2806dfe309762743c67c3af72b497b8f57b9cb9b03ac275d6dc2790dd450e9"
 DAY = 86400
 LOOKBACK = 28
 MIN_SUPPORT = 5
@@ -90,7 +95,7 @@ def study():
     finally:
         sys.path.pop(0)
 
-    engines = campaign.Engines(PROJECT)
+    engines = NativeEngines(campaign)
     plan = campaign.manifest(campaign.EXAMPLE, engines.versions)
     panel = json.loads((ROOT / "PERFIT-Bench/results/meta-bike-v1.json").read_text())
     if campaign._digest(plan) != LOCK or campaign._digest(panel) != plan["panel"]:

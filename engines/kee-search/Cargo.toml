@@ -1,0 +1,13 @@
+[package]
+name = "kee-search"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+description = "Pinned LLM-KEE native search worker for offline experiments"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

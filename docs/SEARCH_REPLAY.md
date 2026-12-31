@@ -21,8 +21,9 @@ the LLM repositories checked out as siblings. Use the original pinned
 The lock identifies the source searches, not the follow-up selector.
 
 ```sh
+cargo build --locked --release --manifest-path engines/kee-search/Cargo.toml
 python3 -B -m unittest discover -s tests -p 'test_search*.py'
-python3 -B tools/search_replay.py --check ../BI/landing/assets/switch-study.json
+python3 -B tools/search_replay.py --check tests/fixtures/switch-rust.json
 ```
 
 Omit `--check` to print the report. The check compares the complete saved

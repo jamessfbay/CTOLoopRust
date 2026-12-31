@@ -61,6 +61,20 @@ Direct mode enables local edits and tests with workspace-write, no general netwo
 
 The final reply is split into Telegram-sized messages. Errors do not fall back to a repository dump or a different thread. Interrupted direct turns are not automatically retried: check for partial edits first. To verify in a temporary checkout with two real CLI turns, run `CTOLOOP_TEST_CODEX=/absolute/path/to/codex cargo test --test supervisor live_direct_master_uses_workspace_and_resumes -- --ignored`.
 
+### Private attachments in direct mode
+
+Send a document (for example XLSX, CSV, PDF, DOCX, ZIP or source code) or a photo directly to the bot. Only the authorized operator's private, non-forwarded messages qualify. Put your request in the caption, or send the file alone and give the instruction in the next message. Each attachment is a separate Main Session turn. A file alone requests a short acknowledgement, not automatic analysis or execution.
+
+The bot downloads up to 20 MiB per file into a private `uploads/` directory next to the runtime config, outside the checkout. It passes the display name, generated absolute path, byte count and caption to Codex. Recognized images are also attached via `--image`; Telegram photos use the largest available resolution. Document parsing depends on local tools. Treat files as untrusted; never send credentials. Files remain available for follow-up turns until the operator removes them. Do not commit or serve this directory.
+
+Download failures and oversize files produce a private notice instead of a CLI turn. Resend failed uploads or messages consumed by an older text-only bot as new messages. A release confirmation must always be a separate text message.
+
+### Temporary progress in direct mode
+
+For longer turns the poller sends one silent status message after a two-second grace period. It edits that message at most once every five seconds. Labels and counts come from the current CLI's JSONL event types, not from previous conversations. Counts are observed operations, not a success score. The status excludes raw commands, arguments, file paths, tool output and model text.
+
+Final replies use the normal durable outbox. Only the temporary message is deleted after delivery of the final reply, including all parts of a long reply. A restart queues an interruption notice and cleans up the previous status without replaying the turn. Progress delivery is best effort and never authorizes work.
+
 ### Legacy controls (direct_master = false only)
 
 | Text | Result |

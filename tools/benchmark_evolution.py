@@ -3,7 +3,7 @@ import json
 from time import perf_counter_ns
 
 import meta_evolution as evolution
-from meta_evolution import opt, PROJECT, ROOT
+from meta_evolution import opt, ROOT
 import search_replay as replay
 
 
@@ -37,7 +37,7 @@ def full_scan(history, days, parent, candidate):
 
 def benchmark():
     m = evolution.controller()
-    engines = m.Engines(PROJECT)
+    engines = replay.NativeEngines(m)
     plan = m.manifest(m.EXAMPLE, engines.versions)
     panel = m._read_control(ROOT / "PERFIT-Bench/results/meta-bike-v1.json")
     if m._digest(plan) != replay.LOCK or m._digest(panel) != m.EXAMPLE:
@@ -55,7 +55,7 @@ def benchmark():
     # Use the identical initial neighborhood for each timing sample.
     rows = evolution.history_slice(windows[0][0], len(windows[0][0]) * 20 // 21)
     def learn(cached):
-        return opt.propose(engines.learner, rows, opt.BASE, set(), cached=cached)
+        return opt.optimize(rows, opt.BASE, set(), cached=cached)
 
     samples = dict(
         optimizer=measure(lambda: learn(False), lambda: learn(True)),
@@ -65,7 +65,7 @@ def benchmark():
     return dict(mode="offline", production_authorized=False, panel=m.EXAMPLE,
                 campaign=m._digest(evolution.manifest(m, engines, m.EXAMPLE)),
                 scope="Optimizer: first neighborhood, 36 edits over three prior folds. "
-                      "Selector: all 350 replay days. Excludes worker startup, audit and I/O.",
+                      "Selector: all 350 replay days. Includes native process startup and JSON transport. Excludes audit and journal.",
                 timing="ns, one warmup per path, alternating order, compare every output",
                 samples_ns=samples)
 

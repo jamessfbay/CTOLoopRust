@@ -23,20 +23,33 @@ does not establish recursive gains.
 
 ## Reproduce
 
-Use Python 3.11+ with the ten sibling checkouts. Start in CTOLoopRust.
-The public fixture is PERFIT-Bench/results/meta-bike-v1.json. To rebuild,
-follow the panel preparation instructions in NOX/docs/META_LEARNING.md.
-Run the following after reviewing the frozen plan against the plan in
-BI/landing/assets/optimizer-study.json. A different lock means a different
-experiment.
+Run `bash scripts/check-kee.sh` for the standalone native build and tests.
+If a sibling LLM-KEE checkout contains the search worker, the check also
+compares the two Rust source files byte for byte. With the offline siblings
+and public panel present, use `bash scripts/check-kee.sh --replay` to verify
+both frozen reports and run the integration tests. Set `CARGO_NET_OFFLINE=true`
+to use only cached dependencies.
+
+Use Rust 1.89+ and Python 3.11+ in CTOLoopRust alongside NOX, PERFIT-Bench,
+PERFITRSI and the supporting LLM repositories. The only learning engine here
+is the pinned LLM-KEE Rust worker in `engines/kee-search`. The launcher checks
+the worker against its source, manifest and Cargo.lock on every request.
+Rebuild it after changing any of those inputs. Missing and stale binaries
+stop the study. No installed Python KEE package or sibling learner is loaded.
+
+The public fixture is PERFIT-Bench/results/meta-bike-v1.json. Compare the
+frozen plan with the one in tests/fixtures/optimizer-rust.json before running.
+Use a new journal for a new implementation. BI preserves the earlier study.
 
 ```sh
+cargo build --locked --release --manifest-path engines/kee-search/Cargo.toml
+cargo test --locked --manifest-path engines/kee-search/Cargo.toml
 python3 -B tools/meta_evolution.py --freeze
-python3 -B tools/meta_evolution.py --lock 4244197f48f0c594d4063898ef0364bb049a9d9b21da7e0ccd04e1742f97a028 \
-  --journal /tmp/ctoloop-optimizer-local.sqlite \
-  --check ../BI/landing/assets/optimizer-study.json
+python3 -B tools/meta_evolution.py --lock c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff \
+  --journal /tmp/ctoloop-optimizer-rust.sqlite \
+  --check tests/fixtures/optimizer-rust.json
 python3 -B tools/benchmark_evolution.py
-python3 -B tools/search_replay.py --check ../BI/landing/assets/switch-study.json
+python3 -B tools/search_replay.py --check tests/fixtures/switch-rust.json
 python3 -B -m unittest discover -s tests -p 'test_meta_evolution.py'
 ```
 
@@ -57,8 +70,8 @@ the original pins, grant store and journal separately from the worker.
    one slot with an unused operator. Previously tried schedules cannot recur.
    The first round considers 36 edits. Three prior 28-row validation folds
    rank each schedule. An inner tie with the incumbent blocks advancement.
-3. A separate Python worker receives only settled training contexts, rewards
-   and the schedule history. CTOLoop recomputes its proposal. LLM-Runner
+3. A separate Rust worker receives only settled training contexts, rewards
+   and the schedule history. CTOLoop checks the edit and reruns the Rust worker with caching disabled. LLM-Runner
    evaluates four arms with six rules each. CTOLoop's search audit recomputes
    scores, winning rules and choices. The journal binds predictions to the
    input and previous receipt before NOX scores the outer window.
@@ -93,9 +106,9 @@ The offline runner cannot attest to novelty or issue production approvals.
 NOX's signed generation chain, live shadow, 10% and 50% canaries, actual
 model and database operation, recovery and rollback still need live evidence.
 
-## Timing scope
+## Historical Python timings
 
-The benchmark compares a fresh six-rule search per edit with split-local
+The historical benchmark compared a fresh six-rule search per edit with split-local
 reuse of identical rule scores and choices. The second comparison replaces
 full-history scans with a bounded 28-day window on the earlier
 [switching replay](SEARCH_REPLAY.md). Each path warms up once. Twenty
@@ -107,5 +120,5 @@ BI/landing/assets/optimizer-timing.json.
 | First neighborhood, 36 edits | 361.76 ms | 43.13 ms | 8.39× |
 | Switching replay, 350 days | 31.27 ms | 2.91 ms | 10.74× |
 
-Timing excludes worker startup, external checks, journal and file I/O.
+The historical timing excludes startup and I/O. The current native benchmark includes process startup and JSON transport.
 The ratios describe separate components and cannot be multiplied together.

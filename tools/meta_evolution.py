@@ -4,15 +4,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 
 if __package__:
     from . import meta_optimizer as opt
-    from .search_replay import PROJECT, ROOT, LOCK
+    from .search_replay import ROOT, LOCK, NativeEngines
 else:
     import meta_optimizer as opt
-    from search_replay import PROJECT, ROOT, LOCK
+    from search_replay import ROOT, LOCK, NativeEngines
 
 
 def controller():
@@ -33,15 +32,14 @@ def manifest(m, engines, panel_pin):
 
 
 def fit(history, parent, rejected):
-    request = dict(history=history, parent=parent, rejected=sorted(rejected))
-    result = subprocess.run([sys.executable, "-I", "-B", opt.__file__],
-                            input=json.dumps(request), text=True, capture_output=True,
-                            timeout=120, check=True, env={})
-    proposal = json.loads(result.stdout)
+    proposal = opt.optimize(history, parent, rejected)
     child = tuple(proposal["schedule"])
     if (proposal["production_authorized"] is not False
             or any(type(i) is not int for i in child)
-            or child not in opt.neighbors(parent, rejected)):
+            or len(child) != len(parent) or len(set(child)) != opt.BUDGET
+            or any(i < 0 or i >= 2 * opt.BUDGET for i in child)
+            or sum(x != y for x, y in zip(child, parent)) != 1
+            or child in rejected):
         raise ValueError("invalid optimizer edit")
     return proposal
 
@@ -64,7 +62,7 @@ def history_slice(past, size):
 def submit(engines, histories, contexts, schedules):
     queries = [dict(context=c) for c in contexts]
     lessons = {size: engines.learner.propose(rows) for size, rows in histories.items()}
-    programs = {arm: opt.compile_rules(engines.learner, lessons[size], policy)
+    programs = {arm: opt.compile_rules(lessons[size], policy)
                 for arm, (size, policy) in schedules.items()}
 
     def search(item):
@@ -103,6 +101,8 @@ def review(m, engines, days, submissions, proposal):
 
 def run(m, engines, panel, plan, db, check):
     check()
+    if engines.learner is not opt:
+        raise ValueError("native KEE learner required")
     if plan != manifest(m, engines, m._digest(panel)):
         raise ValueError("panel or code does not match plan")
     m.validate(panel, engines)
@@ -124,7 +124,7 @@ def run(m, engines, panel, plan, db, check):
         reduced = size * 20 // 21
         histories = {n: history_slice(past, n) for n in sorted({len(past), size, reduced})}
         proposal = fit(histories[reduced], parent, rejected)
-        expected = opt.propose(engines.learner, histories[reduced], parent, rejected)
+        expected = opt.optimize(histories[reduced], parent, rejected, cached=False)
         if m.canonical(proposal) != m.canonical(expected):
             raise ValueError("optimizer proposal differs from replay")
         child = tuple(proposal["schedule"])
@@ -152,6 +152,8 @@ def run(m, engines, panel, plan, db, check):
         previous = m.checkpoint(db, lock, f"review-{i}", row)
         rounds.append(dict(**row, receipt=previous))
     check()
+    if engines.learner is not opt:
+        raise ValueError("native KEE learner required")
     if plan != manifest(m, engines, m._digest(panel)):
         raise ValueError("study changed during replay")
     return dict(plan=plan, campaign=lock, rounds=rounds, offline_generations=generation,
@@ -172,7 +174,7 @@ def main():
     if os.getenv("NODE_ENV") == "production" or os.getenv("NOX_DEPLOY_LEARNING") == "1":
         parser.error("offline only")
     m = controller()
-    engines = m.Engines(PROJECT)
+    engines = NativeEngines(m)
     fixture = args.panel is None
     if fixture and (args.pin or args.grants):
         parser.error("provide --panel for a custom input")

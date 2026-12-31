@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,14 @@ def interaction():
 
 
 class ProgramTest(unittest.TestCase):
+    def test_no_python_fallback_when_worker_missing_or_stale(self):
+        with patch.object(opt, "BINARY", Path(__file__) / "missing"):
+            with self.assertRaisesRegex(RuntimeError, "cargo build"):
+                opt.optimize([], opt.BASE, set())
+        with patch.object(opt.subprocess, "check_output", return_value="old"):
+            with self.assertRaisesRegex(RuntimeError, "Stale"):
+                opt.propose([])
+
     def test_inherits_prior_edits_and_cannot_return_to_seen_program(self):
         parent = opt.BASE
         seen = {parent}
@@ -44,14 +53,14 @@ class ProgramTest(unittest.TestCase):
 
 
 @unittest.skipUnless(all((evo.ROOT / path).is_file() for path in (
-    "NOX/tools/operations/meta_campaign.py", "LLM-KEE/tools/search_lesson.py",
+    "NOX/tools/operations/meta_campaign.py",
     "LLM-CLAW/tools/outcome_receipt.py", "LLM-KG/tools/outcome_graph.py",
     "LLM-Runner/tools/decision_pool.py", "LLM-MemShare/tools/strategy_grants.py",
     "PERFITRSI/tools/meta_gate.py")), "requires sibling offline engines")
 class CampaignTest(unittest.TestCase):
     def setUp(self):
         self.m = evo.controller()
-        self.engines = self.m.Engines(evo.PROJECT)
+        self.engines = evo.NativeEngines(self.m)
         self.panel = interaction()
         self.plan = evo.manifest(self.m, self.engines, self.m._digest(self.panel))
         self.db = sqlite3.connect(":memory:")
@@ -59,6 +68,23 @@ class CampaignTest(unittest.TestCase):
 
     def run_fixture(self):
         return evo.run(self.m, self.engines, self.panel, self.plan, self.db, self.engines.check)
+
+    def test_does_not_load_the_legacy_learner(self):
+        with patch.object(self.m, "Engines", side_effect=AssertionError), \
+                patch.object(self.m, "_load", wraps=self.m._load) as loader:
+            engines = evo.NativeEngines(self.m)
+        self.assertIs(engines.learner, opt)
+        self.assertEqual(engines.files["learner"], opt.ROOT / "src/bin/kee-search.rs")
+        self.assertNotIn("search_lesson.py", [call.args[0].name for call in loader.call_args_list])
+        engines.learner = object()
+        with self.assertRaisesRegex(ValueError, "native KEE"):
+            engines.check()
+
+    def test_rejects_model_or_dependency_drift(self):
+        for name in ("learner", "learner_manifest", "learner_lock", "transport", "bindings"):
+            with self.subTest(name=name), patch.dict(self.engines.versions, {name: "old"}):
+                with self.assertRaisesRegex(ValueError, "implementation changed"):
+                    self.engines.check()
 
     def test_admission_then_hold_and_restart(self):
         report = self.run_fixture()
@@ -106,8 +132,8 @@ class CampaignTest(unittest.TestCase):
         train, validation = rows[:-28], rows[-28:]
         lesson = kee.propose(train)
         options = opt.neighbors(opt.BASE, set())
-        programs = [opt.compile_rules(kee, lesson, s) for s in options]
+        programs = [opt.compile_rules(lesson, s) for s in options]
         queries = [dict(context=r["context"]) for r in validation]
         for batch in (train, [r | {"rewards": r["rewards"][::-1]} for r in train]):
-            self.assertEqual(opt.batch_search(kee, batch, queries, programs),
+            self.assertEqual(opt.batch_search(batch, queries, programs),
                              [kee.search(batch, queries, p) for p in programs])

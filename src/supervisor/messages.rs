@@ -24,28 +24,63 @@ fn reply(db: &Connection, bot: i64, owner: i64, mission: Option<i64>, message: &
     Ok(())
 }
 
-/// Called in the same transaction as the Telegram polling cursor.
-pub fn ingest(s: &Service, db: &Connection, bot: i64, message: &serde_json::Value) -> Result<()> {
-    let Some(owner) = message["from"]["id"].as_i64() else {
-        return Ok(());
-    };
-    let Some(mid) = message["message_id"].as_i64() else {
-        return Ok(());
-    };
-    let text = message["text"].as_str().unwrap_or("");
+pub(crate) fn private_sender(s: &Service, message: &serde_json::Value) -> Option<(i64, i64)> {
+    let owner = message["from"]["id"].as_i64()?;
+    let mid = message["message_id"].as_i64()?;
     if !s.cfg.supervisor.enabled
         || !authorized(s, owner)
         || message["chat"]["type"] != "private"
         || message["chat"]["id"] != owner
         || message["from"]["is_bot"] == true
-        || text.trim().is_empty()
         || message.get("forward_origin").is_some()
         || message.get("forward_from").is_some()
-        || db.execute(
-            "INSERT OR IGNORE INTO mission_input VALUES(?,?,?)",
-            params![bot, owner, mid],
-        )? == 0
     {
+        return None;
+    }
+    Some((owner, mid))
+}
+
+fn claim_input(db: &Connection, bot: i64, owner: i64, mid: i64) -> Result<bool> {
+    Ok(db.execute(
+        "INSERT OR IGNORE INTO mission_input VALUES(?,?,?)",
+        params![bot, owner, mid],
+    )? == 1)
+}
+
+pub(crate) fn ingest_attachment(
+    s: &Service,
+    db: &Connection,
+    bot: i64,
+    message: &serde_json::Value,
+    upload: Result<(String, Option<String>), &'static str>,
+) -> Result<()> {
+    let Some((owner, mid)) = private_sender(s, message) else {
+        return Ok(());
+    };
+    if !s.cfg.supervisor.direct_master || !claim_input(db, bot, owner, mid)? {
+        return Ok(());
+    }
+    let (prompt, image) = match upload {
+        Ok(data) => data,
+        Err(reason) => return reply(db, bot, owner, None, reason),
+    };
+    chat::enqueue(db, bot, owner, &prompt)?;
+    if let Some(path) = image {
+        db.execute(
+            "INSERT INTO supervisor_images(question_id,path) VALUES(?,?)",
+            params![db.last_insert_rowid(), path],
+        )?;
+    }
+    Ok(())
+}
+
+/// Called in the same transaction as the Telegram polling cursor.
+pub fn ingest(s: &Service, db: &Connection, bot: i64, message: &serde_json::Value) -> Result<()> {
+    let Some((owner, mid)) = private_sender(s, message) else {
+        return Ok(());
+    };
+    let text = message["text"].as_str().unwrap_or("");
+    if text.trim().is_empty() || !claim_input(db, bot, owner, mid)? {
         return Ok(());
     }
     // Direct mode has no command language. Keep the entire message in one turn.

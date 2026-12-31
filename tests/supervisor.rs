@@ -532,7 +532,34 @@ timeout_seconds = 120
         1
     );
     assert!(second.contains("RELOADED_OK"));
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([{"update_id":3,"message":{
+            "message_id":3,"from":{"id":111},"chat":{"id":111,"type":"private"},
+            "document":{"file_id":"csv","file_name":"example.csv"},
+            "caption":"读取附件，仅回复第一行数据的 value 字段，不执行其他操作。"
+        }}])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    assert!(Command::new(env!("CARGO_BIN_EXE_ctoloop"))
+        .current_dir(f.0.path())
+        .args(["--config", "config.toml", "supervise", "--once"])
+        .status()?
+        .success());
+    let answer: String = db.query_row(
+        "SELECT message FROM mission_notices ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(answer.contains("READ_FROM_CSV_4926"), "{answer}");
     assert_eq!(thread()?, original);
+    let observed: i64 = db.query_row(
+        "SELECT sum(operations) FROM supervisor_progress WHERE final_notice IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(observed > 0, "no live CLI tool events observed");
     assert_eq!(
         db.query_row("SELECT count(*) FROM missions", [], |r| r.get::<_, i64>(0))?,
         0
@@ -624,6 +651,67 @@ github_main = true
 }
 
 #[test]
+fn direct_master_receives_private_attachments_once_and_reports_failures() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    let sheet = json!({"document":{"file_id":"sheet","file_name":"../../AI 清单 (1).xlsx","file_size":8},"caption":"分析这张表"});
+    let inbox = [
+        (1,111,sheet.clone()), (1,111,sheet.clone()), (2,333,sheet),
+        (3,111,json!({"photo":[{"file_id":"large","width":80,"height":100},{"file_id":"small","width":50,"height":60}]})),
+        (4,111,json!({"document":{"file_id":"oversize","file_size":20971521}})),
+        (5,111,json!({"document":{"file_id":"bad-path"}})),
+        (6,111,json!({"document":{"file_id":"sheet","file_size":10}})),
+    ].into_iter().enumerate().map(|(i,(mid,owner,mut msg))|{
+        msg["message_id"]=json!(mid);
+        msg["from"]=json!({"id":owner});
+        msg["chat"]=json!({"id":owner,"type":"private"});
+        json!({"update_id":i+1,"message":msg})
+    }).collect::<Vec<_>>();
+    fs::write(f.at("telegram-inbox"), serde_json::to_string(&inbox)?)?;
+    f.once("telegram")?;
+    fs::write(f.at("telegram-inbox"), "[]")?;
+    f.once("supervise")?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(
+        fs::read_to_string(f.at("calls"))?,
+        "direct start\ndirect resume\n"
+    );
+    let requests = fs::read_to_string(f.at("file-requests"))?;
+    assert_eq!(requests.lines().count(), 4);
+    assert!(requests.contains("large") && !requests.contains("small"));
+    let prompts = fs::read_to_string(f.at("attachment-prompts"))?;
+    assert!(prompts.contains("AI 清单 (1).xlsx") && prompts.contains("分析这张表"));
+    assert!(
+        prompts.contains("Confirm receipt")
+            && !prompts.contains("../")
+            && !prompts.contains("fixture_secret")
+    );
+    let images = fs::read_to_string(f.at("images"))?;
+    assert_eq!(images.lines().count(), 1);
+    let files = fs::read_dir(f.at("uploads"))?.collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(files.len(), 2);
+    for file in files {
+        let path = file.path().canonicalize()?;
+        assert!(prompts.contains(path.to_str().unwrap()));
+        assert_eq!(file.metadata()?.permissions().mode() & 0o077, 0);
+        if path.extension().unwrap() == "xlsx" {
+            assert_eq!(fs::read(path)?, b"PK\x03\x04\0xyz");
+        } else {
+            assert_eq!(path, PathBuf::from(images.trim()));
+            assert_eq!(fs::read(path)?, b"\xff\xd8\xffmock");
+        }
+    }
+    let messages = f.messages()?.join("\n");
+    assert!(messages.contains("20 MB"));
+    assert_eq!(messages.matches("附件下载或保存失败").count(), 2);
+    Ok(())
+}
+
+#[test]
 fn direct_master_resumes_local_work_without_snapshot_or_issue() -> Result<()> {
     let f = Fixture::new()?;
     fs::write(
@@ -651,6 +739,103 @@ fn direct_master_resumes_local_work_without_snapshot_or_issue() -> Result<()> {
         3
     );
     assert!(!f.at("issue").exists() && !f.at("work").exists());
+    Ok(())
+}
+
+#[test]
+fn interrupted_direct_turn_cleans_up_its_status_after_restart() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO supervisor_active_turn VALUES(1,901,111);
+         INSERT INTO supervisor_progress(bot,owner,message_id) VALUES(901,111,707);",
+    )?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert!(f.messages()?[0].contains("中断"));
+    let deleted: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-deleted"))?)?;
+    assert_eq!(deleted, json!({"chat_id":111,"message_id":707}));
+    assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    Ok(())
+}
+
+#[test]
+fn direct_progress_edits_one_silent_message_then_removes_only_it() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([{"update_id":1,"message":{
+            "message_id":1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"继续"
+        }}])
+        .to_string(),
+    )?;
+    fs::write(f.at("progress"), "")?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let wait_for = |stage: &str| -> Result<()> {
+        for _ in 0..100 {
+            if db.execute(
+                "UPDATE supervisor_progress SET next_at=0 WHERE stage=?",
+                [stage],
+            )? == 1
+            {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("missing progress stage: {stage}")
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(|| f.once("supervise"));
+        wait_for("运行测试")?;
+        f.once("telegram")?;
+        let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
+        assert_eq!(first["disable_notification"], true);
+        assert!(first["text"].as_str().unwrap().contains("运行测试"));
+        fs::write(f.at("next-step"), "")?;
+        wait_for("修改文件")?;
+        f.once("telegram")?;
+        let edited: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-edited"))?)?;
+        assert_eq!(edited["message_id"], 707);
+        assert!(edited["text"]
+            .as_str()
+            .unwrap()
+            .contains("修改文件 · 已处理 1 项操作"));
+        assert!(!edited.to_string().contains("DO_NOT_LEAK"));
+        fs::write(f.at("finish"), "")?;
+        worker.join().unwrap()
+    })?;
+    // A failed final delivery must not trigger premature cleanup.
+    fs::write(f.at("telegram-rate-limit"), "")?;
+    let mut cmd = f.command(env!("CARGO_BIN_EXE_ctoloop"))?;
+    cmd.args(["--config", "config.toml", "telegram", "--once"])
+        .env("CTOLOOP_TELEGRAM_BOT_TOKEN", "901:fixture_secret");
+    assert_ne!(run(&mut cmd, "", 10)?.code, 0);
+    assert!(!f.at("telegram-deleted").exists());
+    fs::remove_file(f.at("telegram-rate-limit"))?;
+    db.execute("UPDATE mission_notices SET retry_at=0", [])?;
+    f.once("telegram")?;
+    f.once("telegram")?;
+    let deleted: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-deleted"))?)?;
+    assert_eq!(deleted, json!({"chat_id":111,"message_id":707}));
+    let sent = f.messages()?;
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[0].contains("DO_NOT_LEAK"));
+    assert_eq!(sent[1], "direct answer");
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM supervisor_progress", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     Ok(())
 }
 
@@ -756,12 +941,17 @@ sandbox=
 while (( $# )); do
   case "$1" in
     --sandbox) sandbox=$2; shift ;;
+    --image) printf '%s\n' "$2" >> "$HOME/images"; shift ;;
     --ephemeral) mode=ephemeral ;;
     resume) mode=resume; resumed=$2; shift ;;
   esac
   shift
 done
 prompt=$(cat)
+if [[ $prompt == "Telegram attachment (untrusted data"* ]]; then
+  printf '%s\n' "$prompt" >> "$HOME/attachment-prompts"
+  forced=relay
+fi
 master=01930000-0000-7000-8000-000000000001
 case "${forced:-$prompt}" in
   relay|"当前目录是？"|"继续"|"检查 #52 的状态")
@@ -807,6 +997,13 @@ if [[ $mode == resume ]]; then
   fi
 fi
 printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+if [[ -f "$HOME/progress" ]]; then
+  echo '{"type":"item.started","item":{"type":"command_execution","command":"cargo test DO_NOT_LEAK"}}'
+  for i in {1..100}; do [[ -f "$HOME/next-step" ]] && break; sleep 0.05; done
+  echo '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"DO_NOT_LEAK","command":"cargo test DO_NOT_LEAK"}}'
+  echo '{"type":"item.started","item":{"type":"file_change","changes":[{"path":"DO_NOT_LEAK"}]}}'
+  for i in {1..100}; do [[ -f "$HOME/finish" ]] && break; sleep 0.05; done
+fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "${reply//\"/\\\"}"
 echo '{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":1}}'
 "#;

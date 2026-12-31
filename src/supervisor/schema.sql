@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS supervisor_active_turn (
     bot INTEGER NOT NULL,
     owner INTEGER NOT NULL
 );
+-- One disposable status per direct turn. Only the poller owns message_id.
+CREATE TABLE IF NOT EXISTS supervisor_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT (unixepoch()),
+    stage TEXT NOT NULL DEFAULT '启动 Codex',
+    operations INTEGER NOT NULL DEFAULT 0,
+    message_id INTEGER,
+    next_at INTEGER NOT NULL DEFAULT (unixepoch()+2),
+    final_notice INTEGER
+);
 -- Only the current Master turn may invoke its optional release tool.
 CREATE TABLE IF NOT EXISTS supervisor_release_context (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -95,6 +107,10 @@ CREATE TABLE IF NOT EXISTS supervisor_questions (
     owner INTEGER NOT NULL,
     question TEXT NOT NULL,
     mission INTEGER REFERENCES missions(id)
+);
+CREATE TABLE IF NOT EXISTS supervisor_images (
+    question_id INTEGER PRIMARY KEY REFERENCES supervisor_questions(id) ON DELETE CASCADE,
+    path TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS supervisor_publications (
     code TEXT PRIMARY KEY,

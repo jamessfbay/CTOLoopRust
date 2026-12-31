@@ -1,0 +1,298 @@
+{
+  "mode": "offline",
+  "production_authorized": false,
+  "previously_seen": true,
+  "panel": "2f5b9096a3c0442ac2c57c3da9b1aa9ad24b6300f801e7ca5eddea5d5d736c0b",
+  "reference_campaign": "7d2806dfe309762743c67c3af72b497b8f57b9cb9b03ac275d6dc2790dd450e9",
+  "study": "UCI Bike Sharing, 2012. Exploratory follow-up on the original replay days.",
+  "policy": "Keep B unless there are at least five days of the same type (work or non-work) in the previous 28 calendar days and D's hour has more hits on those days. Use only settled, full-hour outcomes.",
+  "arms": {
+    "B": "Original search",
+    "D": "Proposed search",
+    "fixed": "Compare B and D hours using evidence frozen at period start",
+    "rolling": "Compare B and D hours using evidence refreshed daily"
+  },
+  "encoding": "One bit per complete day in chronological order. Hits require at least 400 rentals. A switch means the selected hour differs from B.",
+  "windows": [
+    {
+      "days": 111,
+      "proposed_changes": [],
+      "hits": {
+        "B": "000010011110001110001110001111100111100111110011100111100111110111110011111001111100111100111100111110011101001",
+        "D": "000010011110001110001110001111100111100111110011100111100111110111110011111001111100111100111100111110011101001",
+        "fixed": "000010011110001110001110001111100111100111110011100111100111110111110011111001111100111100111100111110011101001",
+        "rolling": "000010011110001110001110001111100111100111110011100111100111110111110011111001111100111100111100111110011101001"
+      },
+      "switches": {
+        "D": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "fixed": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "rolling": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "comparisons_to_B": {
+        "D": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 0,
+          "cases": 111,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 0,
+          "worst_group_delta": 0.0,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "fixed": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 0,
+          "cases": 111,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 0,
+          "worst_group_delta": 0.0,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "rolling": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 0,
+          "cases": 111,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 0,
+          "worst_group_delta": 0.0,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        }
+      },
+      "start": "2012-01-01"
+    },
+    {
+      "days": 123,
+      "proposed_changes": [
+        {
+          "workingday": "1",
+          "original_hour": 17,
+          "proposed_hour": 8,
+          "days": 69,
+          "wins": 3,
+          "losses": 2
+        },
+        {
+          "workingday": "0",
+          "original_hour": 17,
+          "proposed_hour": 14,
+          "days": 17,
+          "wins": 1,
+          "losses": 0
+        },
+        {
+          "workingday": "0",
+          "original_hour": 17,
+          "proposed_hour": 11,
+          "days": 17,
+          "wins": 2,
+          "losses": 1
+        },
+        {
+          "workingday": "0",
+          "original_hour": 17,
+          "proposed_hour": 8,
+          "days": 2,
+          "wins": 0,
+          "losses": 2
+        }
+      ],
+      "hits": {
+        "B": "111111111111101111111101111111101111111111111111111111111111011111100111111111011011111111111111011111111111110111111011111",
+        "D": "111111111111101111110111111011111111111111111111111111111111101101100111111111111011111111111111111110111111110111111111111",
+        "fixed": "111111111111101111111101111111101111111111111111111111111111011111100111111111011011111111111111011111111111110111111011111",
+        "rolling": "111111111111101111111101111111101111111111111111111111111111001111100111111111011011111111111111011110111111110111111111111"
+      },
+      "switches": {
+        "D": "110111111011111101111110111111011111101111110111111011111101111110111111011111101111110111111011111101111110111111011111101",
+        "fixed": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "rolling": "000000000000000000100000010000000011101001110100111010011101010000010000001000001101110110111010011101110000011000001100000"
+      },
+      "comparisons_to_B": {
+        "D": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "losses",
+            "worst_group_regression",
+            "not_significant"
+          ],
+          "wins": 6,
+          "losses": 5,
+          "cases": 123,
+          "groups": 18,
+          "winning_groups": 4,
+          "losing_groups": 3,
+          "worst_group_delta": -0.14285714285714285,
+          "p_value": 0.5,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "fixed": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 0,
+          "cases": 123,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 0,
+          "worst_group_delta": 0.0,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "rolling": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "losses",
+            "worst_group_regression",
+            "not_significant"
+          ],
+          "wins": 1,
+          "losses": 2,
+          "cases": 123,
+          "groups": 18,
+          "winning_groups": 1,
+          "losing_groups": 2,
+          "worst_group_delta": -0.14285714285714285,
+          "p_value": 0.875,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        }
+      },
+      "start": "2012-05-01"
+    },
+    {
+      "days": 116,
+      "proposed_changes": [
+        {
+          "workingday": "1",
+          "original_hour": 17,
+          "proposed_hour": 8,
+          "days": 57,
+          "wins": 2,
+          "losses": 2
+        },
+        {
+          "workingday": "0",
+          "original_hour": 12,
+          "proposed_hour": 17,
+          "days": 29,
+          "wins": 2,
+          "losses": 8
+        }
+      ],
+      "hits": {
+        "B": "11111111111111111011111111111111111100111111111111111111111110111111111111111100000111111111111011111111111000000000",
+        "D": "11111111111111111011111111111110111101111111111111111111101111011111110111101110000111100111110011111001111100000000",
+        "fixed": "11111111111111111011111111111111111100111111111111111111111110111111111111111100000111111111111011111111111000000000",
+        "rolling": "11111111111111111011111111111110111100111111111111111111101110011111111111111100000111111111111011111111111000000000"
+      },
+      "switches": {
+        "D": "00000000000000000000000000000011111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+        "fixed": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "rolling": "00000000000000000000000000000011000000000011000001100000110000100000000000000000000000000000000000111001110000111001"
+      },
+      "comparisons_to_B": {
+        "D": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "no_net_gain",
+            "losses",
+            "worst_group_regression",
+            "not_significant"
+          ],
+          "wins": 4,
+          "losses": 10,
+          "cases": 116,
+          "groups": 18,
+          "winning_groups": 1,
+          "losing_groups": 6,
+          "worst_group_delta": -0.2857142857142857,
+          "p_value": 0.9921875,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "fixed": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 0,
+          "cases": 116,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 0,
+          "worst_group_delta": 0.0,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        },
+        "rolling": {
+          "decision": "hold",
+          "blockers": [
+            "insufficient_group_support",
+            "insufficient_discordant_pairs",
+            "no_net_gain",
+            "losses",
+            "worst_group_regression",
+            "not_significant"
+          ],
+          "wins": 0,
+          "losses": 3,
+          "cases": 116,
+          "groups": 18,
+          "winning_groups": 0,
+          "losing_groups": 3,
+          "worst_group_delta": -0.2,
+          "p_value": 1.0,
+          "adjusted_p_value": 1.0,
+          "production_authorized": false
+        }
+      },
+      "start": "2012-09-01"
+    }
+  ]
+}
