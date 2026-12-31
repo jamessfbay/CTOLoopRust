@@ -2,6 +2,24 @@
 
 The release build was exercised on macOS with Rust 1.91.1 and Git 2.23.0 on December 11, 2026. All validation ran locally. This repository contains no GitHub Actions workflow.
 
+## FinQA development probe
+
+Run `python3 -I tools/dev_probe_accept.py < report.json` (Python 3.11+, standard library).
+This independent consistency check is not trusted CI or production authorization.
+It cannot regrade evidence or reconstruct the submission from scores.
+
+Send one JSON object with exactly these fields:
+
+- `expected_cases`: positive integer matching both array lengths for `indices` (distinct nonnegative integers) and `rows`.
+- `policies`: three objects in active, trial, parent order. Each maps exactly `available_total`, `none`, `single`, `pair`, `dense_context`, `dense` to action names.
+- `rows`: objects with `scope` (one policy key), `hits` (exactly `adaptive`, `keep`, `lead`, `total`, `lexical`, `adjacent`), and `arms` (three scores). All scores are integers 0 or 1. Each arm must equal `hits[policies[i][scope]]`.
+- `submission` and `receipt_submission`: matching lowercase SHA-256 hex digests from the caller and judge.
+
+Exit 0 prints `{"accepted":true,"cases":N,"score_hash":"..."}` with SHA-256 of the rows
+in input order, encoded using `json.dumps(rows, sort_keys=True, ensure_ascii=True, separators=(",", ":"))`.
+Rejection prints `{"accepted":false,"error":"..."}` and exits 1.
+Run `python3 tests/test_dev_probe_accept.py -v` for the CLI tests.
+
 ## Reproduce the release checks
 
 ```sh
