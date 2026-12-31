@@ -72,7 +72,8 @@ impl Api {
                     "--data-binary",
                 ])
                 .arg(format!("@{}", body.path().display()))
-                .env_remove(TOKEN_ENV),
+                .env_remove(TOKEN_ENV)
+                .env_remove("CTOLOOP_CONTROL_GITHUB_TOKEN"),
             &config,
             timeout,
         )?;
@@ -109,6 +110,10 @@ impl Bot<'_> {
     }
 
     fn send(&self, chat: i64, message: &str) -> Result<()> {
+        self.send_id(chat, message).map(|_| ())
+    }
+
+    fn send_id(&self, chat: i64, message: &str) -> Result<Option<i64>> {
         // Telegram also accepts astral Unicode. Count UTF-16 units conservatively.
         let mut remaining = 4000;
         let text: String = message
@@ -122,16 +127,61 @@ impl Bot<'_> {
                 true
             })
             .collect();
-        self.api.request(
+        let result = self.api.request(
             "sendMessage",
             json!({"chat_id":chat, "text":text, "link_preview_options":{"is_disabled":true}}),
             12,
         )?;
+        Ok(result["message_id"].as_i64())
+    }
+
+    fn deliver_missions(&self) -> Result<()> {
+        if !self.service.cfg.supervisor.enabled {
+            return Ok(());
+        }
+        let db = self.service.db.conn()?;
+        let mut stmt = db.prepare(
+            "SELECT id,owner,message FROM mission_notices
+            WHERE bot=? AND sent_id IS NULL AND retry_at<=? ORDER BY id LIMIT 30",
+        )?;
+        let messages = stmt
+            .query_map(params![self.id, Utc::now().timestamp()], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, owner, text) in messages {
+            if !self.allowed(owner) {
+                continue;
+            }
+            match self.send_id(owner, &text) {
+                Ok(sent) => {
+                    db.execute(
+                        "UPDATE mission_notices SET sent_id=? WHERE id=?",
+                        params![sent.context("missing Telegram message id")?, id],
+                    )?;
+                }
+                Err(error) => {
+                    let wait = error
+                        .downcast_ref::<ApiError>()
+                        .and_then(|e| e.retry_after)
+                        .unwrap_or(30);
+                    db.execute(
+                        "UPDATE mission_notices SET retry_at=? WHERE id=?",
+                        params![Utc::now().timestamp() + wait.clamp(1, 3600), id],
+                    )?;
+                    return Err(error);
+                }
+            }
+        }
         Ok(())
     }
 
     fn receive(&self, timeout: u64) -> Result<()> {
-        let db = self.service.db.conn()?;
+        let mut db = self.service.db.conn()?;
         // Telegram can choose a new update ID sequence after a week without updates.
         let mut offset: Option<i64> = db
             .query_row(
@@ -161,14 +211,24 @@ impl Bot<'_> {
             if offset.is_some_and(|current| next <= current) {
                 continue;
             }
-            // A retried create or comment could duplicate a remote write.
-            db.execute(
+            // Commit a plain-text command and its inbox cursor together.
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let plain = self.service.cfg.supervisor.enabled
+                && string(&update["message"]["text"]).trim() != "/id";
+            if plain {
+                crate::supervisor::ingest(self.service, &tx, self.id, &update["message"])?;
+            }
+            tx.execute(
                 "INSERT INTO telegram_input(bot_id, next_offset, received_at)
                  VALUES(?1, ?2, ?3) ON CONFLICT(bot_id) DO UPDATE
                  SET next_offset=excluded.next_offset, received_at=excluded.received_at",
                 params![self.id, next, Utc::now().timestamp()],
             )?;
+            tx.commit()?;
             offset = Some(next);
+            if plain {
+                continue;
+            }
             if let Err(error) = self.reply(&update["message"]) {
                 eprintln!("telegram reply: {error}");
             }
@@ -258,15 +318,26 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
         service,
         settings,
     };
+    if service.cfg.supervisor.enabled {
+        crate::supervisor::init(service)?;
+    }
     if once {
         bot.receive(0)?;
+        bot.deliver_missions()?;
+        if service.cfg.supervisor.enabled {
+            return Ok(());
+        }
         bot.poll_activity()?;
         return bot.deliver_activity();
     }
     let interval = Duration::from_secs(settings.issue_poll_seconds);
     let mut checked = None::<Instant>;
     while !STOP.load(Ordering::Relaxed) {
-        if let Err(error) = bot.receive(15) {
+        if let Err(error) = bot.receive(if service.cfg.supervisor.enabled {
+            3
+        } else {
+            15
+        }) {
             eprintln!("telegram input: {error}");
             let wait = error
                 .downcast_ref::<ApiError>()
@@ -281,6 +352,12 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
         }
         if STOP.load(Ordering::Relaxed) {
             break;
+        }
+        if let Err(error) = bot.deliver_missions() {
+            eprintln!("telegram mission notifications: {error}");
+        }
+        if service.cfg.supervisor.enabled {
+            continue;
         }
         if checked.is_none_or(|t| t.elapsed() >= interval) {
             checked = Some(Instant::now());

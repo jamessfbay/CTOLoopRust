@@ -12,4 +12,5 @@ pub mod queue;
 pub mod rsi;
 pub mod security;
 pub mod service;
+pub mod supervisor;
 pub mod telegram;

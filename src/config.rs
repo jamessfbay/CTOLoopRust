@@ -444,6 +444,7 @@ pub struct Config {
     pub gstack: Gstack,
     pub security_audit: Audit,
     pub telegram: Option<Telegram>,
+    pub supervisor: crate::supervisor::Settings,
     pub repositories: Vec<Repo>,
 }
 
@@ -832,6 +833,7 @@ impl Config {
                 "invalid Telegram user IDs or issue polling interval"
             );
         }
+        c.supervisor.validate(&c)?;
         Ok(c)
     }
     pub fn repo(&self, name: Option<&str>) -> Result<&Repo> {

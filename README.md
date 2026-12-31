@@ -110,6 +110,10 @@ ctoloop watch
 
 For background operation, use `./start.sh` and `./stop.sh` or adapt the supplied systemd unit. Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE`, `CTOLOOP_START_TIMEOUT` and `CTOLOOP_STOP_TIMEOUT`. If no PID file exists, `stop.sh` checks the systemd unit named by `CTOLOOP_SYSTEMD_UNIT`, which defaults to `ctoloop-rust.service`. [Systemd unit](systemd/ctoloop-rust.service)
 
+## Run local Codex rounds from Telegram
+
+[Private issue supervisor](docs/SUPERVISOR.md): send plain Chinese or English messages, track each round in the private `jamessfbay/PERFIT-DEV` repository, and resume the exact local Codex master and project threads. Changes stay in detached worktrees. This opt-in mode replaces the slash-command interface for its bot; give it a dedicated runtime.
+
 ## Manage Issues from Telegram
 
 1. Create a bot and get its token. [BotFather guide](https://core.telegram.org/bots/tutorial#obtain-your-bot-token)

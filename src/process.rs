@@ -50,47 +50,78 @@ fn read(f: &mut File) -> Result<String> {
     );
     Ok(String::from_utf8_lossy(&b).into_owned())
 }
-// Use anonymous files so verbose subprocesses cannot deadlock on full pipes.
 pub fn run(c: &mut Command, input: &str, timeout: u64) -> Result<Output> {
+    run_cancellable(c, input, timeout, &|| false)
+}
+
+/// Timeout returns status 124 as in run(); cancellation returns an error.
+pub fn run_cancellable(
+    c: &mut Command,
+    input: &str,
+    timeout: u64,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Output> {
+    ensure!(!cancelled(), "command cancelled");
     c.env_remove("CTOLOOP_READY_FILE");
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(crate::rsi::is_host_token_env) {
             c.env_remove(name);
         }
     }
+    // Anonymous files keep verbose subprocesses from blocking on full pipes.
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input.as_bytes())?;
     stdin.rewind()?;
     let mut out = tempfile::tempfile()?;
     let mut err = tempfile::tempfile()?;
-    let mut child = c
+    let child = c
         .stdin(stdin)
         .stdout(out.try_clone()?)
         .stderr(err.try_clone()?)
         .process_group(0)
         .spawn()
         .with_context(|| format!("start {:?}", c.get_program()))?;
+    let mut group = ProcessGroup {
+        child,
+        reaped: false,
+    };
     let t = Instant::now();
     let code = loop {
-        if let Some(s) = child.try_wait()? {
+        ensure!(!cancelled(), "command cancelled");
+        if let Some(s) = group.child.try_wait()? {
+            group.reaped = true;
             break s.code().unwrap_or(-1);
         }
         if t.elapsed() >= Duration::from_secs(timeout) {
-            // The child owns a fresh process group. Kill its descendants on timeout.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-            child.wait()?;
             break 124;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    drop(group);
     Ok(Output {
         text: read(&mut out)?,
         err: read(&mut err)?,
         code,
     })
 }
+
+// Reap on every early return, including cancellation and polling errors.
+struct ProcessGroup {
+    child: std::process::Child,
+    reaped: bool,
+}
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if !self.reaped {
+            // process_group(0) makes the still-unreaped child the group leader.
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.child.wait();
+        }
+    }
+}
+
 pub fn clean(exe: &str, cwd: &Path, repo: &Repo) -> Command {
     let mut c = Command::new(exe);
     c.current_dir(cwd);
@@ -98,6 +129,7 @@ pub fn clean(exe: &str, cwd: &Path, repo: &Repo) -> Command {
         "GH_TOKEN",
         "GITHUB_TOKEN",
         "GH_CONFIG_DIR",
+        "CTOLOOP_CONTROL_GITHUB_TOKEN",
         crate::telegram::TOKEN_ENV,
         "RSI_TOKEN",
         "RSI_HOST_TOKEN",
@@ -173,4 +205,37 @@ pub(crate) fn origin_url(path: &Path, repo: &Repo) -> Result<String> {
         }
     }
     bail!("origin does not match configured GitHub repository")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_removes_control_token() {
+        let cmd = clean("git", Path::new("."), &Repo::default());
+        assert!(cmd
+            .get_envs()
+            .any(|(name, value)| { name == "CTOLOOP_CONTROL_GITHUB_TOKEN" && value.is_none() }));
+    }
+
+    #[test]
+    fn cancellation_prevents_spawn_and_interrupts_running_commands() -> Result<()> {
+        let mut missing = Command::new("/nonexistent/ctoloop");
+        let err = run_cancellable(&mut missing, "", 5, &|| true)
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "command cancelled");
+
+        let tmp = tempfile::tempdir()?;
+        let ready = tmp.path().join("ready");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(tmp.path())
+            .args(["-c", "sleep 10 & : > ready; wait"]);
+        let err = run_cancellable(&mut cmd, "", 5, &|| ready.exists())
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "command cancelled");
+        Ok(())
+    }
 }

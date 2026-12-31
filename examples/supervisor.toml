@@ -1,0 +1,48 @@
+# Copy outside the checkout. Start both processes from the runtime directory.
+[workflow]
+enabled = true
+
+[workflow.oracle]
+enabled = true
+
+[supervisor]
+enabled = true
+max_projects = 3
+max_workers_per_project = 6
+round_timeout_seconds = 7200
+# authority_command = ["/opt/ctoloop/bin/local-policy"]
+
+[supervisor.master_bindings]
+# Use a trusted, existing, idle Codex thread for a specific private issue.
+# "128" = "01930000-0000-7000-8000-000000000001"
+
+[telegram]
+# Required. Empty deliberately prevents startup. Use your numeric Telegram user ID.
+allowed_user_ids = []
+allow_issue_writes = true
+
+[codex]
+executable = "codex"
+# macOS alternative: executable = "/Applications/Codex.app/Contents/Resources/codex"
+timeout_seconds = 1800
+
+[[repositories]]
+repository = "jamessfbay/CTOLoopRust"
+path = "../CTOLoopRust"
+worktree_root = "work/CTOLoopRust"
+frozen_paths = ["tests", "scripts/acceptance.sh"]
+
+[[repositories.validation]]
+name = "rust-tests"
+argv = ["cargo", "test", "--offline", "--locked"]
+timeout_seconds = 1200
+
+# Repeat the repository and validation tables for each additional trusted project.
+# [[repositories]]
+# repository = "jamessfbay/LLM-Runner"
+# path = "../LLM-Runner"
+# worktree_root = "work/LLM-Runner"
+# frozen_paths = ["tests"]
+# [[repositories.validation]]
+# name = "runner-tests"
+# argv = ["cargo", "test", "--offline", "--locked"]

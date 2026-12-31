@@ -143,6 +143,15 @@ enum Action {
     },
     /// Poll GitHub and run active durable workers until stopped.
     Watch,
+    /// Run the private issue supervisor separately from Telegram long polling.
+    Supervise {
+        /// Run at most one queued round, then exit.
+        #[arg(long)]
+        once: bool,
+        /// Check the control repository and Codex CLI without running a task.
+        #[arg(long, conflicts_with = "once")]
+        check: bool,
+    },
     /// Serve the Telegram Issue bot and poll for subscribed Issue changes.
     Telegram {
         /// Process one batch of Telegram updates and Issue notifications.
@@ -332,6 +341,14 @@ fn main() -> Result<()> {
             force,
             selection,
         } => ctoloop_rust::auth::login(&s.cfg, list, force, selection)?,
+        Action::Supervise { once, check } => {
+            handle_stop_signals();
+            if check {
+                ctoloop_rust::supervisor::check(&s)?;
+            } else {
+                ctoloop_rust::supervisor::run(&s, once)?
+            }
+        }
         Action::Watch => {
             handle_stop_signals();
             s.watch()?
