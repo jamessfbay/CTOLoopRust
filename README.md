@@ -90,6 +90,11 @@ cargo run --locked --release --example durable
 
 Cargo downloads missing dependencies on the first build. With the lockfile dependencies cached, use `CARGO_NET_OFFLINE=true ./scripts/acceptance.sh`. See [local acceptance](ACCEPTANCE.md) for coverage and limitations.
 
+For the optional cross-project learning experiments, see the
+[optimizer evolution study](docs/OPTIMIZER_EVOLUTION.md). It describes
+the offline replay, performance measurements, and the evidence required
+before an optimizer can be inherited.
+
 ## Connect a repository
 
 Live operation uses GitHub CLI (`gh`), Codex CLI and the target project's build tools. Issue images use `curl`. Run the worker under a dedicated OS account on a host suitable for executing the target's build and test commands.
