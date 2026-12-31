@@ -32,8 +32,10 @@ pub use publish::serve_tool;
 pub struct Settings {
     pub enabled: bool,
     pub direct_master: bool,
+    pub direct_write_all_repositories: bool,
     pub publish: publish::Settings,
     pub github_intake: bool,
+    pub github_status: bool,
     pub max_projects: usize,
     pub max_workers_per_project: usize,
     pub round_timeout_seconds: u64,
@@ -45,8 +47,10 @@ impl Default for Settings {
         Self {
             enabled: false,
             direct_master: false,
+            direct_write_all_repositories: false,
             publish: Default::default(),
             github_intake: false,
+            github_status: false,
             max_projects: 3,
             max_workers_per_project: 6,
             round_timeout_seconds: 7200,
@@ -56,6 +60,10 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn issue_notifications(&self) -> bool {
+        self.direct_master && self.github_status
+    }
+
     pub fn validate(&self, cfg: &Config) -> Result<()> {
         if !self.enabled {
             return Ok(());
@@ -67,12 +75,20 @@ impl Settings {
             "supervisor requires Telegram private user IDs and allow_issue_writes"
         );
         ensure!(
+            !self.direct_write_all_repositories || self.direct_master,
+            "direct_write_all_repositories requires direct_master"
+        );
+        ensure!(
             !self.direct_master
                 || cfg
                     .telegram
                     .as_ref()
                     .is_some_and(|t| t.allowed_user_ids.len() == 1),
             "direct_master requires exactly one trusted Telegram owner"
+        );
+        ensure!(
+            !self.github_status || self.github_intake,
+            "github_status requires github_intake"
         );
         ensure!(
             !self.github_intake
@@ -201,7 +217,8 @@ fn intake(s: &Service) -> Result<()> {
         .as_ref()
         .context("missing operator")?
         .allowed_user_ids[0];
-    let submissions = control::submissions(&s.cfg)?;
+    let inbox = control::inbox(&s.cfg)?;
+    let submissions = inbox.submissions()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (issue, goal) in submissions {
         if tx.execute(
@@ -210,14 +227,25 @@ fn intake(s: &Service) -> Result<()> {
             params![bot, owner, issue, goal, now(), format!("github-{issue}")],
         )? == 1
         {
-            notice(
-                &tx,
-                tx.last_insert_rowid(),
-                &format!("已接收 GitHub 工作 PERFIT-DEV #{issue}，等待本地执行。"),
-            )?;
+            if s.cfg.supervisor.issue_notifications() {
+                inbox.notify_new(&tx, bot, owner, issue)?;
+            } else {
+                notice(
+                    s,
+                    &tx,
+                    tx.last_insert_rowid(),
+                    &format!("已接收 GitHub 工作 PERFIT-DEV #{issue}，等待本地执行。"),
+                )?;
+            }
         }
     }
     tx.commit()?;
+    if s.cfg.supervisor.github_status {
+        inbox.reconcile(s, bot, owner)?;
+        if s.cfg.supervisor.issue_notifications() {
+            inbox.notify_changes(&mut db, bot, owner)?;
+        }
+    }
     Ok(())
 }
 
@@ -283,7 +311,7 @@ impl Mission {
             params![self.id,self.revision,self.attempt],|r|r.get::<_,bool>(0))?)).unwrap_or(false)
     }
 
-    fn execute(&self, s: &Service) -> Result<()> {
+    fn execute(&self, s: &Service, interval: Duration) -> Result<()> {
         let db = s.db.conn()?;
         ensure!(self.live(s), "interrupted");
         let issue = match self.issue {
@@ -302,6 +330,39 @@ impl Mission {
                 n
             }
         };
+        if !s.cfg.supervisor.github_status {
+            return self.execute_issue(s, issue);
+        }
+        control::status::sync(s, issue, self.id)?;
+        // Poll only this issue during a long round. The existing cancellation
+        // token observes changes to the mission revision in SQLite.
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    rx.recv_timeout(interval)
+                {
+                    if !self.live(s) {
+                        break;
+                    }
+                    let poll = if s.cfg.supervisor.issue_notifications() {
+                        intake(s)
+                    } else {
+                        control::status::sync(s, issue, self.id)
+                    };
+                    if let Err(e) = poll {
+                        eprintln!("PERFIT-DEV #{issue} status poll: {e}");
+                    }
+                }
+            });
+            let result = self.execute_issue(s, issue);
+            drop(tx);
+            result
+        })
+    }
+
+    fn execute_issue(&self, s: &Service, issue: i64) -> Result<()> {
+        let db = s.db.conn()?;
         ensure!(self.live(s), "interrupted");
         // A failed remote receipt retries the same marker, never the completed work.
         let pending: bool = db.query_row(
@@ -338,6 +399,7 @@ impl Mission {
             let guidance:String=db.query_row("SELECT COALESCE(group_concat(text, char(10)), '') FROM
                 (SELECT text FROM (SELECT id,text FROM mission_guidance WHERE mission=? ORDER BY id DESC LIMIT 4) ORDER BY id)",[self.id],|r|r.get(0))?;
             notice(
+                s,
                 &db,
                 self.id,
                 &format!(
@@ -416,6 +478,7 @@ impl Mission {
                 params![self.id, attempt],
             )?;
             notice(
+                s,
                 &tx,
                 self.id,
                 &format!(
@@ -431,6 +494,14 @@ impl Mission {
 }
 
 pub fn start(s: &Service, once: bool) -> Result<()> {
+    if s.cfg.supervisor.direct_write_all_repositories {
+        let cwd = std::path::Path::new(&s.cfg.repositories[0].path);
+        let roots = codex::direct_roots(&s.cfg, cwd)?;
+        eprintln!(
+            "Direct master: {} configured checkout write roots.",
+            roots.len() + 1
+        );
+    }
     login::ensure_login(&s.cfg, !once)?;
     eprintln!(
         "Codex configuration: model={}, effort={}",
@@ -478,8 +549,10 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
         "UPDATE supervisor_publications SET status='interrupted' WHERE status='running'",
         [],
     )?;
-    tx.execute("INSERT INTO mission_notices(bot,owner,mission,message)
-        SELECT bot,owner,id,'执行进程中断，任务已暂停。检查工作树后请用 /issues 查看任务，再用 /issue #编号 继续。' FROM missions WHERE state='running'",[])?;
+    if !s.cfg.supervisor.issue_notifications() {
+        tx.execute("INSERT INTO mission_notices(bot,owner,mission,message)
+            SELECT bot,owner,id,'执行进程中断，任务已暂停。检查工作树后请用 /issues 查看任务，再用 /issue #编号 继续。' FROM missions WHERE state='running'",[])?;
+    }
     tx.execute(
         "UPDATE missions SET state='paused',revision=revision+1 WHERE state='running'",
         [],
@@ -524,13 +597,34 @@ fn dispatch(s: &Service, once: bool) -> Result<()> {
             checked = Some(std::time::Instant::now());
         }
         if let Some(job) = claim(s)? {
-            if let Err(error) = job.execute(s) {
+            let result = job.execute(s, interval);
+            let mut failed = None;
+            if let Err(error) = result {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if tx.execute("UPDATE missions SET state='blocked',updated=? WHERE id=? AND revision=? AND state='running'",
                     params![now(),job.id,job.revision])?==1{
-                    notice(&tx,job.id,&format!("任务 {} 暂停：{}。请用 /issues 查看任务，再用 /issue #编号 继续。",job.id,clip(&error.to_string(),150)))?;
+                    let hint = if s.cfg.supervisor.github_status {
+                        "请在对应 PERFIT-DEV Issue 下评论 /retry 重试。"
+                    } else {
+                        "请用 /issues 查看任务，再用 /issue #编号 继续。"
+                    };
+                    notice(s,&tx,job.id,&format!("任务 {} 暂停：{}。{hint}",job.id,clip(&error.to_string(),150)))?;
+                    failed=Some(error);
                 }
                 tx.commit()?;
+            }
+            if s.cfg.supervisor.github_status {
+                if let Some(issue) =
+                    db.query_row("SELECT issue FROM missions WHERE id=?", [job.id], |r| {
+                        r.get::<_, Option<i64>>(0)
+                    })?
+                {
+                    if let Err(e) = control::status::sync(s, issue, job.id) {
+                        eprintln!("PERFIT-DEV #{issue} status pending: {e}");
+                    }
+                }
+            }
+            if let Some(error) = failed {
                 if once {
                     return Err(error);
                 }

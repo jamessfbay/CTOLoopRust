@@ -57,9 +57,11 @@ Send text directly in a private chat. Only private messages from allowlisted use
 
 With `direct_master = true`, Telegram is only a transport. One authorized private text message produces one CLI turn after secret redaction. This includes /start, /id, /help, /issue, /push, confirmations and multi-part requests. There is no command parsing, prompt splitting, repository snapshot, implicit dispatch or automatic publication. The first configured checkout is the working directory. The CLI resumes the same private thread by UUID across restarts, separate from GitHub planners and any unrelated terminal sessions.
 
-Direct mode enables local edits and tests with workspace-write, no general network access or interactive escalation. Use a trusted checkout and an isolated account. The optional release tool below is only available to the Main Session. GitHub intake remains independent; its mission notices are not delivered to the direct chat.
+Direct mode enables local edits and tests with workspace-write, no general network access or interactive escalation. Use a trusted checkout and an isolated account. The optional release tool below is only available to the Main Session. GitHub intake remains independent. With GitHub status control enabled, the private chat also receives permanent Issue lifecycle notifications.
 
-The final reply is split into Telegram-sized messages. Errors do not fall back to a repository dump or a different thread. Interrupted direct turns are not automatically retried: check for partial edits first. To verify in a temporary checkout with two real CLI turns, run `CTOLOOP_TEST_CODEX=/absolute/path/to/codex cargo test --test supervisor live_direct_master_uses_workspace_and_resumes -- --ignored`.
+Set `direct_write_all_repositories = true` under `[supervisor]` to allow the trusted direct master to edit and test all configured checkouts on both new and resumed turns. Restart the services after editing the configuration. Each additional checkout gets its own write root, never the shared parent directory. Review repository paths before adding them: this setting also covers future entries. With the default `false`, direct mode keeps the first checkout and, when publishing is enabled, the configured landing directory. This setting does not change workers, network access, protected Git metadata or release approvals.
+
+The final reply is split into Telegram-sized messages. Errors do not fall back to a repository dump or a different thread. Interrupted direct turns are not automatically retried: check for partial edits first. To verify in temporary checkouts with real CLI turns, run `CTOLOOP_TEST_CODEX=/absolute/path/to/codex cargo test --test supervisor live_direct_master_uses_workspace_and_resumes -- --ignored`.
 
 ### Private attachments in direct mode
 
@@ -111,7 +113,25 @@ These commands use the configured checkouts, **not** detached Issue worktrees. N
 
 ## GitHub work intake
 
-Opt in with `github_intake = true` in `[supervisor]` and exactly one Telegram operator. Start the Telegram process to register the bot first. As the authenticated GitHub account `jamessfbay`, open an Issue in the private control repository with the title prefix `[task]` or the label `agent:ready`. Put the objective and acceptance criteria in the issue. The worker checks eligible open issues, including existing ones, at startup and between rounds according to `telegram.issue_poll_seconds`. Each issue number is adopted once per runtime for one local round. The worker rechecks the author, work marker, open state and bounded goal before execution. Pull requests and CTOLoop-created issues are excluded. Closing or editing an issue does not cancel an already running process. Telegram mission controls require legacy mode.
+Opt in with `github_intake = true` in `[supervisor]` and exactly one Telegram operator. Start the Telegram process to register the bot first. As the authenticated GitHub account `jamessfbay`, open an Issue in the private control repository with the title prefix `[task]` or the label `agent:ready`. Put the objective and acceptance criteria in the issue. The worker checks eligible open issues, including existing ones, at startup and between rounds according to `telegram.issue_poll_seconds`. Each issue number is adopted once per runtime for one local round. The worker rechecks the author, work marker, open state and bounded goal before execution. Pull requests and CTOLoop-created issues are excluded. Without status control, closing or editing an issue does not cancel an already running process. Telegram mission controls require legacy mode.
+
+### Private Issue status control
+
+With `direct_master`, `github_intake` and `github_status` enabled, the authorized Telegram operator receives one persistent notification per observed PERFIT-DEV Issue creation, close, reopen or mission stage change. The initial scan silently baselines existing Issues except newly adopted tasks. Plain Issues are notification-only until explicitly eligible for intake. Pull requests, unrelated labels, comments and title edits do not generate alerts on their own. Notifications contain a redacted title, status and link, not the Issue body or execution logs. Snapshots and notifications commit together in SQLite. Notifications use the normal retry queue, never start a Codex turn, and are not deleted with progress messages. Polling may miss intermediate changes between scans.
+
+Set `github_status = true` alongside `github_intake = true` in `[supervisor]`. The private PERFIT-DEV account needs Issue write access. Create the following labels once. Only these labels are managed; other labels are preserved. Local mission state is authoritative. Labels do not authorize releases, merges, or retries.
+
+| Label | Meaning | New standalone owner comment |
+|---|---|---|
+| `agent:ready` | Queued; also a submission marker on a new Issue | `/pause`, `/stop` |
+| `agent:working` | Running in isolated Issue worktrees | `/pause`, `/stop` |
+| `agent:paused` | Interrupted, paused or assignment withdrawn | Restore original assignment, then `/resume` |
+| `agent:blocked` | Execution, checks or handoff failed | Fix the cause, then `/retry` |
+| `agent:review` | Round limit reached, goal still incomplete | `/continue`, `/continue 2` or `/stop` |
+| `agent:done` | Successful local handoff reported completion, not deployment | `/continue N` for 1–20 more rounds |
+| `agent:stopped` | Terminal | Open a new Issue |
+
+Use a fresh, unedited comment as the authenticated owner, not a Telegram command. The first sync records historical comments without starting work from old resume/retry requests. Subsequent commands are consumed once in comment-ID order. Plain comments remain untrusted context. Reapplying a label does not requeue a known task. Closing an active Issue stops it; reopening does not restart it. Edited GitHub assignments pause when the normalized goal changes. Commands are polled at `telegram.issue_poll_seconds` (60 seconds by default), including during a round for the running Issue. Cancellation is cooperative and does not undo prior edits. Network failures can delay synchronization. The supervisor never closes Issues automatically.
 
 ## Session and execution rules
 

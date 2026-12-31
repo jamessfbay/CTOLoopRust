@@ -10,6 +10,8 @@ const TOKEN: &str = "CTOLOOP_CONTROL_GITHUB_TOKEN";
 const PAGE_SIZE: u64 = 100;
 const RECENT: u64 = 10;
 const GOAL_CHARS: usize = 4096;
+mod notifications;
+pub(super) mod status;
 
 struct Control<'a> {
     gh: &'a str,
@@ -200,15 +202,16 @@ pub fn check(cfg: &Config) -> Result<()> {
     Control::checked(cfg).map(|_| ())
 }
 
-fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
-    let author = &row["user"];
-    if row.get("pull_request").is_some()
-        || row["state"] != "open"
-        || author["type"] != "User"
-        || author["id"].as_u64() != Some(viewer)
-        || !author["login"]
+fn trusted(author: &Value, viewer: u64) -> bool {
+    author["type"] == "User"
+        && author["id"].as_u64() == Some(viewer)
+        && author["login"]
             .as_str()
             .is_some_and(|login| login.eq_ignore_ascii_case("jamessfbay"))
+}
+
+fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
+    if row.get("pull_request").is_some() || row["state"] != "open" || !trusted(&row["user"], viewer)
     {
         return Ok(None);
     }
@@ -246,37 +249,66 @@ fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
     Ok(Some((n, crate::process::clip(&goal, GOAL_CHARS))))
 }
 
-pub(super) fn submissions(cfg: &Config) -> Result<Vec<(i64, String)>> {
+pub(super) struct Inbox {
+    viewer: u64,
+    rows: BTreeMap<i64, Value>,
+}
+
+pub(super) fn inbox(cfg: &Config) -> Result<Inbox> {
     let client = Control::checked(cfg)?;
     let viewer = client.viewer()?;
     let mut found = BTreeMap::new();
+    let notify = cfg.supervisor.issue_notifications();
+    let state = if notify { "all" } else { "open" };
     for page in 1..=100 {
         let rows = client.issues(
-            &format!("?state=open&sort=created&direction=asc&per_page={PAGE_SIZE}&page={page}"),
+            &format!("?state={state}&sort=created&direction=asc&per_page={PAGE_SIZE}&page={page}"),
             None,
         )?;
         let rows = array(&rows)?;
         for row in rows {
-            if let Some((n, goal)) = submission(row, viewer)? {
+            if row.get("pull_request").is_none() && (notify || trusted(&row["user"], viewer)) {
+                let n = issue_number(row)?;
                 // A moving page boundary can repeat an issue, but never guess between edits.
                 if let Some(previous) = found.get(&n) {
-                    ensure!(previous == &goal, "conflicting control issue submissions");
+                    ensure!(previous == row, "conflicting control issue submissions");
                 } else {
-                    found.insert(n, goal);
+                    found.insert(n, row.clone());
                 }
             }
         }
         if rows.len() < PAGE_SIZE as usize {
-            return Ok(found.into_iter().collect());
+            return Ok(Inbox {
+                viewer,
+                rows: found,
+            });
         }
     }
     bail!("control submission lookup exceeded page limit")
 }
 
+impl Inbox {
+    pub(super) fn submissions(&self) -> Result<Vec<(i64, String)>> {
+        self.rows
+            .values()
+            .filter(|row| !status::already_managed(row))
+            .filter_map(|row| submission(row, self.viewer).transpose())
+            .collect()
+    }
+}
+
+pub(super) fn submissions(cfg: &Config) -> Result<Vec<(i64, String)>> {
+    inbox(cfg)?.submissions()
+}
+
 pub(super) fn verify_submission(cfg: &Config, n: i64, goal: &str) -> Result<()> {
     let client = Control::checked(cfg)?;
     let viewer = client.viewer()?;
-    let issue = client.issue(n)?;
+    let mut issue = client.issue(n)?;
+    if cfg.supervisor.github_status && status::has_label(&issue, "agent:working") {
+        // The status projection consumes the ready label on claim.
+        issue["labels"] = json!([{"name":"agent:ready"}]);
+    }
     ensure!(
         submission(&issue, viewer)?.is_some_and(|(_, current)| current == goal),
         "control submission changed or no longer eligible"

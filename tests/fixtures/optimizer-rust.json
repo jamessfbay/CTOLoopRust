@@ -10,7 +10,7 @@
       "runner": "5ce8423c0eda1cba880f8021d932d38432e3654dc409747a08de851142113254",
       "audit": "df917e3eaef9328efe3740709ea1d9536f29ff064cf37c2920d35eff06c8fe17",
       "gate": "911b0086a5021bcd323bc8f6e056dd585e50df4fdc7dd8fd45809cf79dc632bb",
-      "kernel": "e1937eddab297631a79d52b09ce6592ad607333674f8176cbca0dc7d77c271bf",
+      "kernel": "04c2c12287df465dd6b1f1d02b3a6dc940ccc98021293a84c54fc6fe8fee93f0",
       "shared": "a0d1ef99ab7e35e498f464cf87c1eb42651e25e0550640c886c9afab0ff19944",
       "pool": "46327cc9c16467bfd5208cf7370a32b39aa66e46847a9efafb09c0368d31c4ad",
       "receipt": "7bb555eaaf75847f8c527081c6215302731b71ba4b509967f8192f57e6abb6a6",
@@ -27,14 +27,14 @@
     "objective": "paired hits at 20/21 parent history or less",
     "production_authorized": false
   },
-  "campaign": "c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff",
+  "campaign": "78400c19f77bba559010d6fce19831bab082e859c4a4c78f45c773ab2c8e059b",
   "rounds": [
     {
       "attempt": 1,
       "start": 1325376000,
       "end": 1335830400,
-      "previous": "c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff",
-      "blind": "016eac986fdd2b4418caff06f5750097db2b58688d46957b8d4fccaa43ada109",
+      "previous": "78400c19f77bba559010d6fce19831bab082e859c4a4c78f45c773ab2c8e059b",
+      "blind": "6a2290bb7c2352a9094d8d1b43248b2ca78ae3ed4a1b93b0bb249abc94c87eb6",
       "parent": [
         0,
         1,
@@ -160,14 +160,14 @@
         4,
         5
       ],
-      "receipt": "cef68289312ebf9f2714cd51c957aacc4518527afb882ab13e00f97ecbc10a36"
+      "receipt": "02aa1b39533eb9bf6185107c53233682073a806b1a5bc838a0291fe4192f6bb2"
     },
     {
       "attempt": 2,
       "start": 1335830400,
       "end": 1346457600,
-      "previous": "cef68289312ebf9f2714cd51c957aacc4518527afb882ab13e00f97ecbc10a36",
-      "blind": "08417502196bb1eb3d2ad8f5e4b46836dd3cfe49f99834a362a7bdcfab6a28ca",
+      "previous": "02aa1b39533eb9bf6185107c53233682073a806b1a5bc838a0291fe4192f6bb2",
+      "blind": "7c6608bc0cc254ca7bb30881146feb4dfc907ea894c274c07b4607e795025a8b",
       "parent": [
         0,
         1,
@@ -293,14 +293,14 @@
         4,
         5
       ],
-      "receipt": "5ce96a4e2ea92b6274c932b0d57d8099ecd6dd4d596fea049386278e2d6d13fe"
+      "receipt": "076bb6184be8305dcacb06b11fa30b32ba47c6f9e055c5eafd350be9f9685ce4"
     },
     {
       "attempt": 3,
       "start": 1346457600,
       "end": 1356998400,
-      "previous": "5ce96a4e2ea92b6274c932b0d57d8099ecd6dd4d596fea049386278e2d6d13fe",
-      "blind": "7576d40d674f97cef2a51771c3f65c0fc75d9888619043cee2442e567d7c1971",
+      "previous": "076bb6184be8305dcacb06b11fa30b32ba47c6f9e055c5eafd350be9f9685ce4",
+      "blind": "5d8840c8edc0257cd5756b6bcc536e427e1f35fdaf93462dc8eec674403d0d27",
       "parent": [
         0,
         1,
@@ -426,7 +426,7 @@
         4,
         5
       ],
-      "receipt": "441f0eba35b004f4b97ee2371b6c5c43c54014e3a6c4430b6013bdd738096f64"
+      "receipt": "12ed1819162f550c7750e18f788e123d637d2d4b70050be67e6d6c519dc0d28c"
     }
   ],
   "offline_generations": 0,

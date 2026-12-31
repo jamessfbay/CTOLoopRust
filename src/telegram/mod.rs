@@ -148,10 +148,17 @@ impl Bot<'_> {
             return Ok(());
         }
         let db = self.service.db.conn()?;
+        // Do not let a later status overtake a rate-limited message in the
+        // same chat. Hidden legacy notices must not stall direct mode.
         let mut stmt = db.prepare(
-            "SELECT id,owner,message FROM mission_notices
-            WHERE bot=? AND sent_id IS NULL AND retry_at<=?
-              AND (NOT ? OR mission IS NULL) ORDER BY id LIMIT 30",
+            "SELECT id,owner,message FROM mission_notices AS n
+            WHERE bot=?1 AND sent_id IS NULL AND retry_at<=?2
+              AND (NOT ?3 OR mission IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM mission_notices AS earlier
+                WHERE earlier.bot=n.bot AND earlier.owner=n.owner AND earlier.id<n.id
+                  AND earlier.sent_id IS NULL AND earlier.retry_at>?2
+                  AND (NOT ?3 OR earlier.mission IS NULL))
+            ORDER BY id LIMIT 30",
         )?;
         let messages = stmt
             .query_map(

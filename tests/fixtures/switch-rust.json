@@ -3,7 +3,7 @@
   "production_authorized": false,
   "previously_seen": true,
   "panel": "2f5b9096a3c0442ac2c57c3da9b1aa9ad24b6300f801e7ca5eddea5d5d736c0b",
-  "reference_campaign": "7d2806dfe309762743c67c3af72b497b8f57b9cb9b03ac275d6dc2790dd450e9",
+  "reference_campaign": "66e5ab83b8e7401149039aff33986322fe75992794b477e56a0c015a89d2d52e",
   "study": "UCI Bike Sharing, 2012. Exploratory follow-up on the original replay days.",
   "policy": "Keep B unless there are at least five days of the same type (work or non-work) in the previous 28 calendar days and D's hour has more hits on those days. Use only settled, full-hour outcomes.",
   "arms": {

@@ -45,7 +45,7 @@ Use a new journal for a new implementation. BI preserves the earlier study.
 cargo build --locked --release --manifest-path engines/kee-search/Cargo.toml
 cargo test --locked --manifest-path engines/kee-search/Cargo.toml
 python3 -B tools/meta_evolution.py --freeze
-python3 -B tools/meta_evolution.py --lock c561dd8f875cceee1c562946672ef83f1bd77ef7382e9043ec76d6576b8f17ff \
+python3 -B tools/meta_evolution.py --lock 78400c19f77bba559010d6fce19831bab082e859c4a4c78f45c773ab2c8e059b \
   --journal /tmp/ctoloop-optimizer-rust.sqlite \
   --check tests/fixtures/optimizer-rust.json
 python3 -B tools/benchmark_evolution.py

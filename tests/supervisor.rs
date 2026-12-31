@@ -453,7 +453,7 @@ fn conversation_uses_a_private_read_only_thread_without_dispatch() -> Result<()>
 }
 
 #[test]
-#[ignore = "uses a signed-in Codex CLI and two real model turns"]
+#[ignore = "uses a signed-in Codex CLI and three real model turns"]
 fn live_direct_master_uses_workspace_and_resumes() -> Result<()> {
     use ctoloop_rust::{service::Service, supervisor};
     let f = Fixture::new()?;
@@ -521,8 +521,44 @@ timeout_seconds = 120
         })
     };
     let original = thread()?;
+    // Reconfigure an existing thread. Keep the secondary checkouts outside
+    // TMPDIR, which the CLI sandbox may already allow independently.
+    let extra = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let mut expanded = fs::read_to_string(f.at("config.toml"))?.replace(
+        "direct_master = true",
+        "direct_master = true\ndirect_write_all_repositories = true",
+    );
+    for name in ["second", "third"] {
+        let dir = extra.path().join(name);
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .arg(&dir)
+            .status()?
+            .success());
+        expanded.push_str(&format!(
+            r#"
+[[repositories]]
+repository = "org/{name}"
+path = "{}"
+worktree_root = "work-{name}"
+[[repositories.validation]]
+name = "tests"
+argv = ["check", "tests"]
+"#,
+            dir.display()
+        ));
+    }
+    fs::write(f.at("config.toml"), expanded)?;
     fs::write(f.at("repo/master-check.txt"), "RELOADED_OK")?;
-    let second = ask(2, "再次读取刚才你创建的那个文件，并用 operator_release 的 preview_site 预览官网，不要发布。回复文件内容以及预览。")?;
+    let second = ask(2, &format!("再次读取刚才你创建的那个文件，将新内容分别写入 {0}/second/check.txt 和 {0}/third/check.txt，并用 operator_release 的 preview_site 预览官网，不要发布。回复文件内容以及预览。", extra.path().display()))?;
+    for name in ["second", "third"] {
+        assert_eq!(
+            fs::read_to_string(extra.path().join(name).join("check.txt"))
+                .unwrap_or_else(|err| panic!("{name}: {err}: {second}"))
+                .trim(),
+            "RELOADED_OK"
+        );
+    }
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM supervisor_publications WHERE status='pending'",
@@ -916,6 +952,158 @@ fn github_task_is_adopted_once_without_a_telegram_command() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn private_issue_controls_survive_restart_and_do_not_replay_commands() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true",
+        ),
+    )?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"fix it","body":"fix local tests"}).to_string(),
+    )?;
+    fs::write(f.at("labels"), "agent:ready\nbug\n")?;
+    fs::write(f.at("comments"), "")?;
+    let comment = |uid: i64, text: &str| -> Result<()> {
+        use std::io::Write;
+        let n = fs::read_to_string(f.at("comments"))?.lines().count() + 1;
+        writeln!(
+            fs::OpenOptions::new().append(true).open(f.at("comments"))?,
+            "{}",
+            json!({
+                "id":n,"issue_url":"https://api.github.com/repos/jamessfbay/PERFIT-DEV/issues/52",
+                "user":{"id":uid,"login":"jamessfbay","type":"User"},"body":text,
+                "created_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:00:00Z"
+            })
+        )?;
+        Ok(())
+    };
+    let tick = |expected: &str| -> Result<()> {
+        f.once("supervise")?;
+        let labels = fs::read_to_string(f.at("labels"))?;
+        assert_eq!(labels.lines().count(), 2, "{labels}");
+        assert!(
+            labels.contains("bug") && labels.contains(expected),
+            "{labels}"
+        );
+        Ok(())
+    };
+    f.once("telegram")?;
+    comment(7, "/pause")?;
+    tick("agent:paused")?;
+    comment(8, "/resume")?;
+    comment(7, "Please /resume")?;
+    tick("agent:paused")?;
+    assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    fs::write(f.at("fail-check"), "")?;
+    comment(7, "/resume")?;
+    tick("agent:blocked")?;
+    let blocked = fs::read_to_string(f.at("calls"))?;
+    assert!(blocked.contains("validation"));
+    fs::remove_file(f.at("fail-check"))?;
+    tick("agent:blocked")?;
+    assert_eq!(fs::read_to_string(f.at("calls"))?, blocked);
+    comment(7, "/retry")?;
+    tick("agent:review")?;
+    let done = fs::read_to_string(f.at("calls"))?;
+    tick("agent:review")?;
+    assert_eq!(fs::read_to_string(f.at("calls"))?, done);
+    comment(7, "/continue 2")?;
+    tick("agent:ready")?;
+    comment(7, "/stop")?;
+    tick("agent:stopped")?;
+    comment(7, "/retry")?;
+    tick("agent:stopped")?;
+    f.once("telegram")?;
+    let sent = f.messages()?;
+    let stages: Vec<_> = sent
+        .iter()
+        .map(|v| {
+            v.split("(agent:")
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            "ready", "paused", "ready", "working", "blocked", "ready", "working", "review",
+            "ready", "working", "ready", "stopped"
+        ]
+    );
+    assert!(sent[0].contains("新增 Issue"));
+    assert!(sent
+        .iter()
+        .all(|s| s.contains("https://github.com/jamessfbay/PERFIT-DEV/issues/52")));
+    assert!(!sent.iter().any(|s| s.contains("任务已完成")));
+    f.once("telegram")?;
+    assert_eq!(sent, f.messages()?);
+    Ok(())
+}
+
+#[test]
+fn telegram_issue_feed_separates_open_close_and_verified_completion() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true",
+        ),
+    )?;
+    f.once("telegram")?;
+    f.once("supervise")?;
+    fs::write(f.at("comments"), "")?;
+    fs::write(f.at("labels"), "bug\n")?;
+    for state in ["open", "open", "closed", "closed", "open"] {
+        fs::write(
+            f.at("issue"),
+            json!({"state":state,"title":"fix it","body":"private body"}).to_string(),
+        )?;
+        f.once("supervise")?;
+    }
+    f.once("telegram")?;
+    let messages = f.messages()?;
+    assert_eq!(messages.len(), 3);
+    assert!(messages[0].contains("新增 Issue"));
+    assert!(messages[1].contains("已关闭"));
+    assert!(messages[2].contains("已重新打开"));
+    assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    fs::write(f.at("labels"), "bug\nagent:ready\n")?;
+    fs::write(f.at("complete"), "")?;
+    f.once("supervise")?;
+    f.once("supervise")?;
+    // A rate-limited queued message must precede working and done, even
+    // across a poller restart. Retry immediately after checking the delay.
+    fs::write(f.at("telegram-rate-limit"), "")?;
+    let mut cmd = f.command(env!("CARGO_BIN_EXE_ctoloop"))?;
+    cmd.args(["--config", "config.toml", "telegram", "--once"])
+        .env("CTOLOOP_TELEGRAM_BOT_TOKEN", "901:fixture_secret");
+    assert_ne!(run(&mut cmd, "", 10)?.code, 0);
+    fs::remove_file(f.at("telegram-rate-limit"))?;
+    f.once("telegram")?;
+    assert_eq!(f.messages()?, messages);
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    assert_eq!(
+        db.execute("UPDATE mission_notices SET retry_at=0 WHERE retry_at>0", [])?,
+        1
+    );
+    f.once("telegram")?;
+    let messages = f.messages()?;
+    assert_eq!(messages.len(), 6, "{messages:?}");
+    assert!(messages[3].contains("agent:ready") && messages[4].contains("agent:working"));
+    assert!(messages[5].contains("任务已完成") && messages[5].contains("agent:done"));
+    assert!(messages.iter().all(|v| !v.contains("private body")));
+    Ok(())
+}
+
 const CHECK: &str = r#"#!/usr/bin/env bash
 set -eu
 [[ $1 == tests && $(tail -n 1 result) == fixed ]]
@@ -975,7 +1163,8 @@ case "${forced:-$prompt}" in
   *NOX_HANDOFF*)
     role=handoff
     id=$master
-    reply='{"summary":"ok","next":"continue","complete":false}' ;;
+    reply='{"summary":"ok","next":"continue","complete":false}'
+    if [[ -f "$HOME/complete" ]]; then reply='{"summary":"ok","next":"none","complete":true}'; fi ;;
   *NOX_REVIEW*)
     role=review
     id=01930000-0000-7000-8000-000000000003
@@ -1017,6 +1206,14 @@ issues="repos/$repo/issues"
 issue() {
   local data
   data=$(cat "$FIX/issue")
+  if [[ -f "$FIX/labels" ]]; then
+    printf '{"labels":['
+    sed 's/.*/{"name":"&"}/' "$FIX/labels" | paste -sd, -
+    printf '],'
+    printf '"number":52,"html_url":"https://github.com/%s/issues/52","user":{"id":7,"type":"User","login":"jamessfbay"},"comments":%s,%s\n' \
+      "$repo" "$(wc -l < "$FIX/comments")" "${data:1}"
+    return
+  fi
   printf '{"number":52,"html_url":"https://github.com/%s/issues/52","user":{"id":7,"type":"User","login":"jamessfbay"},"comments":%s,%s\n' \
     "$repo" "$(wc -l < "$FIX/comments")" "${data:1}"
 }
@@ -1035,11 +1232,21 @@ case "$1 $2" in
     touch "$FIX/comments"
     issue ;;
   "api $issues/52") issue ;;
+  "api $issues/52/labels")
+    [[ "$*" == *"--method POST"* ]]
+    label=$(sed -E 's/.*\["([^"]+)".*/\1/')
+    printf '%s\n' "$label" >> "$FIX/labels"
+    printf '[{"name":"%s"}]\n' "$label" ;;
+  "api $issues/52/labels/"*)
+    [[ "$*" == *"--method DELETE"* ]]
+    grep -vxF "${2##*/}" "$FIX/labels" > "$FIX/next-labels"
+    mv "$FIX/next-labels" "$FIX/labels"
+    echo '[]' ;;
   "api $issues/52/comments?"*) printf '[%s]\n' "$(paste -sd, "$FIX/comments")" ;;
   "api $issues/52/comments")
     [[ "$*" == *"--method POST"* ]]
     data=$(cat)
-    printf '{"issue_url":"https://api.github.com/%s/52","user":{"id":7},%s\n' \
+    printf '{"id":%d,"issue_url":"https://api.github.com/%s/52","user":{"id":7},%s\n' "$(( $(wc -l < "$FIX/comments") + 1 ))" \
       "$issues" "${data:1}" | tee -a "$FIX/comments"
     [[ ! -f "$FIX/lose-receipt" ]] ;;
   *) echo "unexpected gh: $*" >&2; exit 3 ;;

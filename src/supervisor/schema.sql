@@ -20,6 +20,22 @@ CREATE TABLE IF NOT EXISTS mission_sessions (
     cwd TEXT NOT NULL,
     PRIMARY KEY(mission,role)
 );
+-- A command and its high-water mark commit together. Never replay old comments.
+CREATE TABLE IF NOT EXISTS mission_issue_cursor (
+    mission INTEGER PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,
+    last_comment INTEGER NOT NULL,
+    comment_count INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- Per-recipient baseline. Issue zero marks a completed first scan, even if empty.
+CREATE TABLE IF NOT EXISTS supervisor_issue_feed (
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    issue INTEGER NOT NULL,
+    github_state TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    PRIMARY KEY(bot,owner,issue)
+);
 CREATE TABLE IF NOT EXISTS mission_turns (
     id INTEGER PRIMARY KEY,
     mission INTEGER NOT NULL REFERENCES missions(id),

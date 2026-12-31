@@ -7,7 +7,11 @@ use rusqlite::{Connection, OptionalExtension};
 const HELP: &str = "普通消息只进私人对话。\n/issue 优化测试，迭代三轮  创建 PERFIT-DEV Issue，由独立 Master 执行\n/issues  查看最近任务\n/issue #128  查看进度\n/issue #128 继续、暂停、停止或再跑两轮（每次一个操作）";
 pub(super) const ISSUE_REQUEST: &str = "tg-issue-";
 
-pub(super) fn notice(db: &Connection, mission: i64, message: &str) -> Result<()> {
+pub(super) fn notice(s: &Service, db: &Connection, mission: i64, message: &str) -> Result<()> {
+    // Direct mode uses the deduplicated Issue feed instead of legacy reports.
+    if s.cfg.supervisor.issue_notifications() {
+        return Ok(());
+    }
     db.execute(
         "INSERT INTO mission_notices(bot,owner,mission,message)
         SELECT bot,owner,id,? FROM missions WHERE id=?",
