@@ -7,10 +7,26 @@ enabled = true
 
 [supervisor]
 enabled = true
+# Single trusted operator only. All private texts, including /commands, go to the
+# same Codex Main Session. Grants local edits in the first checkout.
+direct_master = false
+# Opt in to [task] / agent:ready Issues from jamessfbay (one Telegram owner only).
+github_intake = false
 max_projects = 3
 max_workers_per_project = 6
 round_timeout_seconds = 7200
 # authority_command = ["/opt/ctoloop/bin/local-policy"]
+
+# Optional Main Session release tool. Requires a separate operator confirmation.
+# [supervisor.publish]
+# enabled = true
+# repository = "owner/site"
+# host = "site.example.com"
+# port = 23456 # SSH port, defaults to 22 when omitted
+# user = "deployer"
+# destination = "/var/www/site/landing/"
+# identity_file = "/absolute/path/to/local-key"
+# github_main = true
 
 [supervisor.master_bindings]
 # Use a trusted, existing, idle Codex thread for a specific private issue.
@@ -23,6 +39,9 @@ allow_issue_writes = true
 
 [codex]
 executable = "codex"
+# Optional, for an account with model access and a CLI supporting --effort:
+# model = "gpt-6.3-astra"
+# reasoning_effort = "high"
 # macOS alternative: executable = "/Applications/Codex.app/Contents/Resources/codex"
 timeout_seconds = 1800
 

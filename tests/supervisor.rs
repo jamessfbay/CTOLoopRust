@@ -99,7 +99,7 @@ impl Fixture {
     fn ingest(&self) -> Result<Connection> {
         let update = json!([{"update_id": 1, "message": {
             "message_id": 42, "from": {"id": 111}, "chat": {"id": 111, "type": "private"},
-            "text": "创建任务 修复代码，迭代两轮"
+            "text": "/issue 修复代码，迭代两轮"
         }}]);
         fs::write(self.at("telegram-inbox"), update.to_string())?;
         self.once("telegram")?;
@@ -164,6 +164,39 @@ impl Fixture {
 
 const FIRST: &str =
     "master start\nproject start\nworker ephemeral\nvalidation\nreview ephemeral\nhandoff resume\n";
+
+#[test]
+fn launcher_loads_only_the_bot_token_without_sourcing_the_runtime_file() -> Result<()> {
+    use ctoloop_rust::telegram::TOKEN_ENV;
+    let f = Fixture::new()?;
+    let launch = |mode: &str, override_value: Option<&str>| {
+        let mut cmd = f.command("bash")?;
+        cmd.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/supervisor.sh"
+        ))
+        .args([mode, "--once"])
+        .env("CTOLOOP_SUPERVISOR_HOME", f.0.path())
+        .env("CTOLOOP_BIN", env!("CARGO_BIN_EXE_ctoloop"));
+        if let Some(value) = override_value {
+            cmd.env(TOKEN_ENV, value);
+        }
+        run(&mut cmd, "", 15)
+    };
+    launch("init", None)?.checked()?;
+    let file = f.at(".env");
+    assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+    assert_ne!(launch("telegram", None)?.code, 0);
+    let content = format!("exit 93\nFIX=/nonexistent\n{TOKEN_ENV}=\"901:fixture_secret\"");
+    fs::write(&file, &content)?;
+    launch("init", None)?.checked()?;
+    assert_eq!(fs::read_to_string(&file)?, content);
+    launch("telegram", None)?.checked()?;
+    fs::write(&file, format!("{TOKEN_ENV}=902:wrong_bot\n"))?;
+    launch("telegram", Some("901:fixture_secret"))?.checked()?;
+    launch("supervise", None)?.checked()?;
+    Ok(())
+}
 
 #[test]
 fn example_config_requires_an_operator_and_accepts_local_settings() -> Result<()> {
@@ -261,7 +294,7 @@ fn lost_github_reply_retries_publication_not_work() -> Result<()> {
     assert_eq!(fs::read_to_string(f.at("calls"))?, FIRST);
     assert_eq!(fs::read_to_string(f.at("comments"))?.lines().count(), 1);
     let update = json!([{"update_id":2,"message":{"message_id":43,"from":{"id":111},
-        "chat":{"type":"private","id":111},"text":"继续"}}]);
+        "chat":{"type":"private","id":111},"text":"/issue #52 继续"}}]);
     fs::write(f.at("telegram-inbox"), update.to_string())?;
     f.once("telegram")?;
     f.round(&db, 1, "queued")?;
@@ -284,11 +317,11 @@ fn reply_selection_deduplication_and_restart_are_owner_scoped() -> Result<()> {
         }
         supervisor::ingest(&svc, &db, 901, &msg)
     };
-    send(112, 1, "创建任务 不允许", None)?;
+    send(112, 1, "/issue 不允许", None)?;
     send(111, 1, "继续吗？", None)?;
-    send(111, 2, "修复缓存错误，迭代三轮", None)?;
-    send(111, 2, "修复缓存错误，迭代三轮", None)?;
-    send(111, 3, "创建任务 更新说明", None)?;
+    send(111, 2, "/issue 修复缓存错误，迭代三轮", None)?;
+    send(111, 2, "/issue 修复缓存错误，迭代三轮", None)?;
+    send(111, 3, "/issues 更新说明", None)?;
     db.execute_batch(
         "UPDATE mission_notices SET sent_id=210 WHERE mission=1;
                       UPDATE missions SET issue=100+id;",
@@ -302,10 +335,21 @@ fn reply_selection_deduplication_and_restart_are_owner_scoped() -> Result<()> {
     };
     send(111, 4, "暂停", None)?;
     send(111, 5, "#102 暂停", Some(210))?;
+    send(111, 10, "暂停", Some(210))?;
+    send(111, 11, "重点修复缓存超时", Some(210))?;
+    send(111, 12, "停止所有任务", None)?;
+    send(111, 13, "创建 Issue：更新说明", None)?;
+    send(111, 14, "/issues", None)?;
+    assert!(db.query_row("SELECT EXISTS(SELECT 1 FROM mission_notices WHERE message LIKE '%#101%' AND message LIKE '%#102%')",[], |r|r.get::<_,bool>(0))?);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mission_guidance", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     assert_eq!(count("queued")?, 2);
-    send(111, 6, "暂停", Some(210))?;
+    send(111, 6, "/issue #101 暂停", Some(210))?;
     assert_eq!(count("paused")?, 1);
-    send(111, 7, "修复缓存超时", Some(210))?;
+    send(111, 7, "/issue #101 重点修复缓存超时", Some(210))?;
     assert_eq!(
         db.query_row("SELECT mission FROM mission_guidance", [], |r| r
             .get::<_, i64>(0))?,
@@ -314,10 +358,53 @@ fn reply_selection_deduplication_and_restart_are_owner_scoped() -> Result<()> {
     db.execute("UPDATE missions SET state='running' WHERE id=2", [])?;
     supervisor::run(&svc, true)?;
     assert_eq!(count("paused")?, 2);
-    send(111, 8, "停止所有任务", None)?;
-    send(111, 9, "#102 继续", None)?;
+    send(111, 8, "/issue 停止所有任务", None)?;
+    send(111, 9, "/issue #102 继续", None)?;
     assert_eq!(count("stopped")?, 2);
     assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    Ok(())
+}
+
+#[test]
+fn chat_and_issue_resume_separate_master_threads() -> Result<()> {
+    let f = Fixture::new()?;
+    // A mission queued before switching to relay mode retains its own planner.
+    let db = f.ingest()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    for (i, text) in ["当前目录是？", "继续"].iter().enumerate() {
+        let update = json!([{"update_id": i+2, "message": {
+            "message_id": i+43, "from": {"id":111}, "chat":{"id":111,"type":"private"}, "text": text
+        }}]);
+        fs::write(f.at("telegram-inbox"), update.to_string())?;
+        f.once("telegram")?;
+        f.once("supervise")?;
+        f.once("telegram")?;
+        assert_eq!(
+            db.query_row("SELECT round FROM missions WHERE issue=52", [], |r| r
+                .get::<_, i64>(0))?,
+            i as i64 + 1
+        );
+        assert_eq!(f.messages()?.last().unwrap(), "direct answer");
+    }
+    assert_eq!(
+        fs::read_to_string(f.at("calls"))?,
+        format!(
+            "direct start\n{FIRST}direct resume\n{}",
+            FIRST.replace("start", "resume")
+        )
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM mission_sessions JOIN supervisor_chats USING(thread)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert!(!fs::read_to_string(f.at("comments"))?.contains("direct answer"));
     Ok(())
 }
 
@@ -338,6 +425,312 @@ fn local_binding_requires_the_exact_issue_and_resumes_on_first_turn() -> Result<
     Ok(())
 }
 
+#[test]
+fn conversation_uses_a_private_read_only_thread_without_dispatch() -> Result<()> {
+    let f = Fixture::new()?;
+    let messages = ["hello", "优化测试，迭代三轮", "派工：修复超时"];
+    let inbox=messages.iter().enumerate().map(|(i,t)|json!({"update_id":i+1,
+        "message":{"message_id":i+11,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":t}})).collect::<Vec<_>>();
+    fs::write(f.at("telegram-inbox"), serde_json::to_string(&inbox)?)?;
+    f.once("telegram")?;
+    assert!(f.messages()?.iter().any(|s| s.contains("用户验证")));
+    f.once("supervise")?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(
+        fs::read_to_string(f.at("calls"))?,
+        "chat start\nchat resume\n"
+    );
+    assert_eq!(
+        f.messages()?
+            .iter()
+            .filter(|s| s.contains("snapshot available"))
+            .count(),
+        2
+    );
+    assert!(!f.at("issue").exists() && !f.at("work").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses a signed-in Codex CLI and two real model turns"]
+fn live_direct_master_uses_workspace_and_resumes() -> Result<()> {
+    use ctoloop_rust::{service::Service, supervisor};
+    let f = Fixture::new()?;
+    let cwd = f.at("repo").canonicalize()?;
+    fs::create_dir(cwd.join("landing"))?;
+    fs::write(cwd.join("landing/index.html"), "test")?;
+    let cfg = CONFIG
+        .replace("enabled = true", "enabled = true\ndirect_master = true")
+        .replace("path = \"repo\"", &format!("path = \"{}\"", cwd.display()));
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{cfg}
+[supervisor.publish]
+enabled = true
+repository = "org/repo"
+host = "site.invalid"
+user = "operator"
+destination = "/var/www/landing/"
+identity_file = "/unused.pem"
+[codex]
+executable = "{}"
+model = "gpt-6.3-astra"
+reasoning_effort = "high"
+timeout_seconds = 120
+"#,
+            env::var("CTOLOOP_TEST_CODEX")?
+        ),
+    )?;
+    let svc = Service::new(&f.at("config.toml"))?;
+    supervisor::init(&svc)?;
+    let db = svc.db.conn()?;
+    let ask = |id: i64, text: &str| -> Result<String> {
+        supervisor::ingest(
+            &svc,
+            &db,
+            901,
+            &json!({"message_id":id,"from":{"id":111},
+            "chat":{"id":111,"type":"private"},"text":text}),
+        )?;
+        // The CLI starts its stdio tool with current_exe(), so use the real binary.
+        let status = Command::new(env!("CARGO_BIN_EXE_ctoloop"))
+            .current_dir(f.0.path())
+            .args(["--config", "config.toml", "supervise", "--once"])
+            .status()?;
+        assert!(status.success());
+        Ok(db.query_row(
+            "SELECT message FROM mission_notices ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    let first = ask(
+        1,
+        "运行 pwd，并在当前目录创建 master-check.txt，内容为 DIRECT_OK。只回复 pwd 的绝对路径。",
+    )?;
+    assert!(first.contains(cwd.to_str().unwrap()));
+    assert_eq!(
+        fs::read_to_string(f.at("repo/master-check.txt"))?.trim(),
+        "DIRECT_OK"
+    );
+    let thread = || {
+        db.query_row("SELECT thread FROM supervisor_chats", [], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    let original = thread()?;
+    fs::write(f.at("repo/master-check.txt"), "RELOADED_OK")?;
+    let second = ask(2, "再次读取刚才你创建的那个文件，并用 operator_release 的 preview_site 预览官网，不要发布。回复文件内容以及预览。")?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM supervisor_publications WHERE status='pending'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert!(second.contains("RELOADED_OK"));
+    assert_eq!(thread()?, original);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM missions", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn direct_master_forwards_commands_intact_without_triggering_local_handlers() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::create_dir(f.at("repo/landing"))?;
+    fs::write(f.at("repo/landing/index.html"), "local")?;
+    let cfg = CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true");
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{cfg}
+[supervisor.publish]
+enabled = true
+repository = "org/repo"
+host = "site.example"
+user = "operator"
+destination = "/var/www/landing/"
+identity_file = "/unused.pem"
+github_main = true
+"#
+        ),
+    )?;
+    let messages = [
+        "/id",
+        "/start",
+        "/help",
+        "/issues",
+        "/issue 修复测试",
+        "/deploy",
+        "/push all",
+        "/release all",
+        "/confirm 123456abcdef",
+        "确认发布 123456abcdef",
+        "发布官网",
+        "  修改 BI/landing 静态页面\n然后发布官网并推送所有项目  ",
+    ];
+    let mut updates:Vec<_> = messages.iter().enumerate().map(|(i,text)|json!({
+        "update_id":i+1,"message":{"message_id":i+1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":text}
+    })).collect();
+    let mut duplicate = updates[0].clone();
+    duplicate["update_id"] = json!(40);
+    updates.push(duplicate);
+    updates.push(json!({"update_id":41,"message":{"message_id":41,"from":{"id":222},"chat":{"id":222,"type":"private"},"text":"/push all"}}));
+    fs::write(f.at("telegram-inbox"), serde_json::to_string(&updates)?)?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let queued = db
+        .prepare("SELECT question FROM supervisor_questions ORDER BY id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(queued, messages);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mission_notices", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    for _ in messages {
+        f.once("supervise")?;
+    }
+    f.once("telegram")?;
+    assert_eq!(
+        fs::read_to_string(f.at("prompts"))?,
+        messages.join("\0") + "\0"
+    );
+    assert_eq!(
+        fs::read_to_string(f.at("calls"))?,
+        "direct start\n".to_owned() + &"direct resume\n".repeat(messages.len() - 1)
+    );
+    assert_eq!(f.messages()?, vec!["direct answer"; messages.len()]);
+    for table in [
+        "missions",
+        "supervisor_publications",
+        "supervisor_active_turn",
+        "supervisor_release_context",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_master_resumes_local_work_without_snapshot_or_issue() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    let inbox = ["当前目录是？","继续","检查 #52 的状态"].iter().enumerate().map(|(i,t)|json!({
+        "update_id":i+1,"message":{"message_id":i+1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":t}
+    })).collect::<Vec<_>>();
+    fs::write(f.at("telegram-inbox"), serde_json::to_string(&inbox)?)?;
+    f.once("telegram")?;
+    for _ in &inbox {
+        f.once("supervise")?;
+    }
+    f.once("telegram")?;
+    assert_eq!(
+        fs::read_to_string(f.at("calls"))?,
+        "direct start\ndirect resume\ndirect resume\n"
+    );
+    assert_eq!(
+        f.messages()?
+            .iter()
+            .filter(|s| s.contains("direct answer"))
+            .count(),
+        3
+    );
+    assert!(!f.at("issue").exists() && !f.at("work").exists());
+    Ok(())
+}
+
+#[test]
+fn ordinary_chat_cannot_reactivate_a_single_issue() -> Result<()> {
+    use ctoloop_rust::{service::Service, supervisor};
+    let f = Fixture::new()?;
+    let svc = Service::new(&f.at("config.toml"))?;
+    supervisor::init(&svc)?;
+    let db = svc.db.conn()?;
+    let send = |id: i64, text: &str| {
+        supervisor::ingest(
+            &svc,
+            &db,
+            901,
+            &json!({"message_id":id,"from":{"id":111},
+            "chat":{"type":"private","id":111},"text":text}),
+        )
+    };
+    send(1, "/issue #52 继续")?;
+    send(2, "/issue #52 暂停")?;
+    let messages = [
+        "#52 继续",
+        "创建 Issue：更新说明",
+        "继续",
+        "再跑两轮",
+        "恢复",
+        "重点修复超时",
+        "创建任务 更新说明",
+        "修复超时",
+    ];
+    for (i, text) in messages.iter().enumerate() {
+        send(i as i64 + 3, text)?;
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM supervisor_questions WHERE mission IS NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        messages.len() as i64
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mission_guidance", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT state FROM missions WHERE issue=52", [], |r| r
+            .get::<_, String>(0))?,
+        "paused"
+    );
+    Ok(())
+}
+
+#[test]
+fn github_task_is_adopted_once_without_a_telegram_command() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ngithub_intake = true"),
+    )?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"[task] fix it","body":"fix local tests"}).to_string(),
+    )?;
+    fs::write(f.at("comments"), "")?;
+    f.once("telegram")?;
+    f.once("supervise")?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(fs::read_to_string(f.at("calls"))?, FIRST);
+    assert_eq!(fs::read_to_string(f.at("comments"))?.lines().count(), 1);
+    assert!(f
+        .messages()?
+        .iter()
+        .any(|v| v.contains("GitHub 工作") && v.contains("#52")));
+    Ok(())
+}
+
 const CHECK: &str = r#"#!/usr/bin/env bash
 set -eu
 [[ $1 == tests && $(tail -n 1 result) == fixed ]]
@@ -348,8 +741,16 @@ echo validation >> "$root/calls"
 
 const CODEX: &str = r#"#!/usr/bin/env bash
 set -eu
+if [[ "$1 $2" == "login status" ]]; then echo "Logged in using ChatGPT"; exit 0; fi
 [[ " $* " == *" exec "* && " $* " == *" --json "* ]]
 [[ -z ${CTOLOOP_CONTROL_GITHUB_TOKEN+x} && -z ${GH_TOKEN+x} ]]
+if [[ " $* " == *"mcp_servers.release.command="* ]]; then
+  [[ " $* " == *"master-release-tool"* ]]
+  cat >> "$HOME/prompts"
+  printf '\0' >> "$HOME/prompts"
+  exec </dev/null
+  forced=relay
+fi
 mode=start
 sandbox=
 while (( $# )); do
@@ -362,7 +763,17 @@ while (( $# )); do
 done
 prompt=$(cat)
 master=01930000-0000-7000-8000-000000000001
-case "$prompt" in
+case "${forced:-$prompt}" in
+  relay|"当前目录是？"|"继续"|"检查 #52 的状态")
+    [[ "$PWD" -ef "$HOME/repo" && $sandbox == workspace-write ]]
+    role=direct
+    id=01930000-0000-7000-8000-000000000006
+    reply='direct answer' ;;
+  *CTOLOOP_CHAT*)
+    [[ $prompt == *"org/repo | tracked changes: 0"* ]]
+    role=chat
+    id=01930000-0000-7000-8000-000000000005
+    reply='snapshot available' ;;
   *NOX_MASTER_PLAN*)
     role=master
     id=$master
@@ -387,7 +798,7 @@ case "$prompt" in
     reply='fixed result' ;;
 esac
 echo "$role $mode" >> "$HOME/calls"
-[[ $role == worker || $sandbox == read-only ]]
+[[ $role == worker || $role == direct || $sandbox == read-only ]]
 if [[ $mode == resume ]]; then
   [[ $resumed == "$id" ]]
   if [[ $id == "$master" && -f "$HOME/fail-resume" ]]; then
@@ -409,7 +820,7 @@ issues="repos/$repo/issues"
 issue() {
   local data
   data=$(cat "$FIX/issue")
-  printf '{"number":52,"html_url":"https://github.com/%s/issues/52","user":{"id":7},"comments":%s,%s\n' \
+  printf '{"number":52,"html_url":"https://github.com/%s/issues/52","user":{"id":7,"type":"User","login":"jamessfbay"},"comments":%s,%s\n' \
     "$repo" "$(wc -l < "$FIX/comments")" "${data:1}"
 }
 case "$1 $2" in

@@ -2,7 +2,9 @@ use anyhow::{ensure, Context, Result};
 
 #[derive(Debug, PartialEq)]
 pub enum Intent {
-    New { goal: String, rounds: u32 },
+    Chat,
+    List,
+    CreateIssue { goal: String, rounds: u32 },
     Continue(u32),
     Resume,
     Pause,
@@ -18,7 +20,56 @@ pub enum Intent {
     Denied,
 }
 
-pub fn parse(text: &str) -> Result<(Option<i64>, Intent)> {
+pub fn route(text: &str) -> Result<(Option<i64>, Intent)> {
+    let (command, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let body = rest.trim();
+    match command.to_ascii_lowercase().as_str() {
+        "/issue" if body.is_empty() => return Ok((None, Intent::Help)),
+        "/issues" if body.is_empty() => return Ok((None, Intent::List)),
+        "/issue" | "/issues" => (),
+        _ if restricted(text) => return Ok((None, Intent::Denied)),
+        _ => return Ok((None, Intent::Chat)),
+    }
+    if restricted(body) {
+        return Ok((None, Intent::Denied));
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower == "list" || body == "列表" {
+        return Ok((None, Intent::List));
+    }
+    // An explicit create subcommand can include references to other issues in its goal.
+    let explicit = argument(&lower, &["create", "new"]);
+    if explicit.is_none() {
+        let (number, control) = parse(body)?;
+        if number.is_some() {
+            return Ok((
+                number,
+                match control {
+                    Intent::Unknown(s) if s.is_empty() => Intent::Status,
+                    Intent::Unknown(_) => Intent::Help,
+                    other => other,
+                },
+            ));
+        }
+        if matches!(control, Intent::StopAll | Intent::Help) {
+            return Ok((None, control));
+        }
+        ensure!(
+            matches!(control, Intent::Unknown(_) | Intent::Guidance(_)),
+            "missing issue number"
+        );
+        ensure!(
+            !body.starts_with('/') && !body.starts_with(|c: char| c.is_ascii_digit()),
+            "ambiguous issue target"
+        );
+    }
+    let goal = body[body.len() - explicit.unwrap_or(&lower).len()..]
+        .trim_end_matches(['.', '!', '。', '！'])
+        .trim();
+    Ok((None, new_task(goal, &goal.to_ascii_lowercase())?))
+}
+
+fn parse(text: &str) -> Result<(Option<i64>, Intent)> {
     let text = text.trim();
     // Inspect the entire message, including quoted or negated requests and task goals.
     if restricted(text) {
@@ -40,8 +91,9 @@ pub fn parse(text: &str) -> Result<(Option<i64>, Intent)> {
         .or_else(|| lower.strip_prefix('请'))
         .unwrap_or(&lower)
         .trim_start();
+    let key = key.strip_prefix("帮我").unwrap_or(key).trim_start();
     let query = key.trim_end_matches(['?', '？']).trim_end();
-    let mut intent = match query {
+    let intent = match query {
         "status"
         | "progress"
         | "show status"
@@ -79,61 +131,17 @@ pub fn parse(text: &str) -> Result<(Option<i64>, Intent)> {
         | "继续"
         | "继续下一轮"
         | "下一轮" => Intent::Continue(1),
-        _ => with_argument(key, command, body)?,
+        _ => with_argument(key, body)?,
     };
-    // Plain imperative requests can create a task; arbitrary conversation cannot.
-    if issue.is_none()
-        && matches!(intent, Intent::Unknown(_))
-        && [
-            "优化",
-            "修复",
-            "实现",
-            "检查",
-            "改进",
-            "增加",
-            "开发",
-            "重构",
-            "测试",
-            "继续优化",
-            "fix ",
-            "improve ",
-            "implement ",
-            "refactor ",
-            "test ",
-        ]
-        .iter()
-        .any(|prefix| key.starts_with(prefix) && key.len() > prefix.len())
-    {
-        intent = new_task(&command[command.len() - key.len()..], key)?;
-    }
     Ok((issue, intent))
 }
 
-fn with_argument(key: &str, command: &str, body: &str) -> Result<Intent> {
+fn with_argument(key: &str, body: &str) -> Result<Intent> {
     if let Some(id) = argument(key, &["bind", "绑定"]) {
         let id = argument(id, &["codex session", "codex 会话", "session", "会话"]).unwrap_or(id);
         let id = argument(id, &["uuid", "id"]).unwrap_or(id);
         ensure!(valid_uuid(id), "expected a session UUID");
         return Ok(Intent::Bind(id.to_owned()));
-    }
-    let new = [
-        "创建任务",
-        "新建任务",
-        "创建新任务",
-        "create a new task",
-        "create a task",
-        "create task",
-        "new task",
-    ];
-    if let Some(goal) = argument(key, &new).or_else(|| {
-        if body.starts_with('/') {
-            argument(key, &["new"])
-        } else {
-            None
-        }
-    }) {
-        // ASCII case folding preserves byte offsets into the original goal.
-        return new_task(&command[command.len() - goal.len()..], goal);
     }
     let run = [
         "继续跑",
@@ -179,7 +187,7 @@ fn with_argument(key: &str, command: &str, body: &str) -> Result<Intent> {
     Ok(Intent::Unknown(body.to_owned()))
 }
 
-fn restricted(text: &str) -> bool {
+pub(super) fn restricted(text: &str) -> bool {
     // Fold full-width ASCII often emitted by Chinese input methods.
     let lower: String = text
         .chars()
@@ -321,7 +329,7 @@ fn new_task(original: &str, lower: &str) -> Result<Intent> {
         !has_count && !remaining.contains(" rounds") && !remaining.contains(" iterations"),
         "expected a single trailing round count"
     );
-    Ok(Intent::New {
+    Ok(Intent::CreateIssue {
         goal: goal.to_owned(),
         rounds,
     })
@@ -358,26 +366,24 @@ mod tests {
     #[test]
     fn preserves_goal_case_and_extracts_only_the_round_clause() {
         for (text, goal, rounds) in [
-            ("创建任务 优化 KEE 迭代五轮", "优化 KEE", 5),
+            ("/issue 优化 KEE 迭代五轮", "优化 KEE", 5),
+            ("/issues 修复 NOX 超时", "修复 NOX 超时", 1),
+            ("/issue create 修复 #33", "修复 #33", 1),
+            ("/issue 第一行\n第二行", "第一行\n第二行", 1),
             (
-                "优化整个系统，提高准确率，迭代五轮",
+                "/issue 优化整个系统，提高准确率，迭代五轮",
                 "优化整个系统，提高准确率",
                 5,
             ),
-            ("创建任务 优化迭代器", "优化迭代器", 1),
-            ("新建任务：优化缓存，迭代二十轮。", "优化缓存", 20),
-            (
-                "Create a task: Improve KEE for ten rounds",
-                "Improve KEE",
-                10,
-            ),
-            ("new task Fix Cache", "Fix Cache", 1),
+            ("/issue 优化缓存，迭代二十轮。", "优化缓存", 20),
+            ("/issue Improve KEE for ten rounds", "Improve KEE", 10),
+            ("/issue new Fix Cache", "Fix Cache", 1),
         ] {
             assert_eq!(
-                parse(text).unwrap(),
+                route(text).unwrap(),
                 (
                     None,
-                    Intent::New {
+                    Intent::CreateIssue {
                         goal: goal.into(),
                         rounds
                     }
@@ -428,6 +434,17 @@ mod tests {
             "continue?",
             "maybe continue",
             "new idea",
+            "派工：修复 NOX 超时",
+            "请帮我修复 NOX 超时",
+            "创建任务 优化 KEE 迭代五轮",
+            "下发工作：第一行\n第二行",
+            "new task Fix Cache",
+            "优化整个系统，提高准确率，迭代五轮",
+            "增加 issues 支持吗？",
+            "不要创建 Issue：优化测试",
+            "怎么创建 issue：优化测试",
+            "Create an issue tracker?",
+            "增加 IssueTracker 的测试",
             "继续，然后暂停",
             "不要停止所有任务",
             "continue\nstop",
@@ -446,14 +463,48 @@ mod tests {
             "continue 0",
             "run -1 rounds",
             "run 4294967296 rounds",
-            "创建任务 优化迭代0轮",
-            "创建任务 优化迭代21轮，再跑两轮",
-            "create task Fix for 21 rounds then stop",
-            "create task Fix for 21 rounds",
-            "创建任务 迭代五轮",
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
+        for text in [
+            "/issue create",
+            "/issue 优化迭代0轮",
+            "/issue 优化迭代21轮，再跑两轮",
+            "/issue Fix for 21 rounds",
+            "/issue 迭代五轮",
+            "/issue #0 继续",
+        ] {
+            assert!(route(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_slash_commands_route_to_issues() {
+        for text in [
+            "创建 Issue：修复超时",
+            "new issue: fix",
+            "#123 继续",
+            "停止所有任务",
+            "继续",
+            "解释 /issue",
+            "C# 语法",
+            "增加issues 修复",
+            "再跑两轮",
+        ] {
+            assert_eq!(route(text).unwrap(), (None, Intent::Chat), "{text}");
+        }
+        assert_eq!(route("/issue #42").unwrap(), (Some(42), Intent::Status));
+        assert_eq!(
+            route("/issue #42 继续").unwrap(),
+            (Some(42), Intent::Continue(1))
+        );
+        assert_eq!(
+            route("/issue #42 unknown").unwrap(),
+            (Some(42), Intent::Help)
+        );
+        assert_eq!(route("/issues").unwrap(), (None, Intent::List));
+        assert_eq!(route("/issue").unwrap(), (None, Intent::Help));
+        assert_eq!(route("/issue git push").unwrap(), (None, Intent::Denied));
     }
 
     #[test]

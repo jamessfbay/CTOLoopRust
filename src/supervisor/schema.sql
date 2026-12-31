@@ -66,3 +66,43 @@ CREATE TABLE IF NOT EXISTS mission_input (
     message_id INTEGER NOT NULL,
     PRIMARY KEY(bot,owner,message_id)
 );
+-- A successful Telegram getMe binds the issue inbox to this runtime's bot.
+CREATE TABLE IF NOT EXISTS supervisor_gateway (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    bot INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supervisor_chats (
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    thread TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    PRIMARY KEY(bot,owner)
+);
+-- A direct turn may have edited files before a crash. Never replay it automatically.
+CREATE TABLE IF NOT EXISTS supervisor_active_turn (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL
+);
+-- Only the current Master turn may invoke its optional release tool.
+CREATE TABLE IF NOT EXISTS supervisor_release_context (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    nonce TEXT NOT NULL,
+    message_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS supervisor_questions (
+    id INTEGER PRIMARY KEY,
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    mission INTEGER REFERENCES missions(id)
+);
+CREATE TABLE IF NOT EXISTS supervisor_publications (
+    code TEXT PRIMARY KEY,
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    request TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    result TEXT
+);

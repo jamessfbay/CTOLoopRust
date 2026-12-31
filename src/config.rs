@@ -365,6 +365,7 @@ pub struct Codex {
     pub read_only_runner: Option<ReadOnlyRunner>,
     pub executable: String,
     pub model: String,
+    pub reasoning_effort: String,
     pub timeout_seconds: u64,
     pub sandbox: String,
     pub approval_policy: String,
@@ -375,6 +376,7 @@ impl Default for Codex {
             read_only_runner: None,
             executable: "codex".into(),
             model: "".into(),
+            reasoning_effort: String::new(),
             timeout_seconds: 3600,
             sandbox: "workspace-write".into(),
             approval_policy: "never".into(),
@@ -660,6 +662,13 @@ impl Config {
             matches!(c.codex.sandbox.as_str(), "workspace-write" | "read-only")
                 && c.codex.approval_policy == "never",
             "unsupported sandbox or approval policy"
+        );
+        ensure!(
+            matches!(
+                c.codex.reasoning_effort.as_str(),
+                "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+            ),
+            "unsupported codex.reasoning_effort"
         );
         if let Some(r) = &c.codex.read_only_runner {
             ensure!(

@@ -27,7 +27,7 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 pub struct Service {
     pub cfg: Config,
     pub db: Db,
-    config_path: PathBuf,
+    pub(crate) config_path: PathBuf,
 }
 pub fn branch(r: &Repo, n: i64, title: &str) -> String {
     let s = title

@@ -3,13 +3,15 @@
 CTOLoopRust owns the integration. Use a **dedicated Telegram bot and state directory** for this mode. The supervisor uses only [jamessfbay/PERFIT-DEV](https://github.com/jamessfbay/PERFIT-DEV) for GitHub handoffs. It does not clone the control repository or require code there. No change to the normal PR worker is required.
 
 ```text
-allowed private chat -> telegram process -> SQLite inbox / outbox
-                                              |
-                              supervise process (one local lock)
+private Telegram text -> SQLite inbox / outbox -> personal Codex CLI Master
+
+Legacy /issue only       ----> mission queue
+                                    |
+private GitHub assignments -> supervise process (one local lock)
                                               |
                  private issue body + last ten comments + local guidance
                                               |
-                                  Codex master (read-only)
+                                  Issue Master (read-only)
                                      /                 \
                        project thread A             project thread B
                         workers 1..6                 workers 1..6
@@ -33,8 +35,10 @@ allowed private chat -> telegram process -> SQLite inbox / outbox
 
    The launcher creates `../CTOLoopRuntime/config.toml` from [the example](../examples/supervisor.toml) without replacing an existing file. Set `CTOLOOP_SUPERVISOR_HOME` to an absolute path to use another directory. The launcher changes into that directory first. Repository paths resolve against the **working directory**, state against the **configuration directory**.
 3. Set `telegram.allowed_user_ids` to the trusted numeric Telegram user IDs. The empty example fails closed. Set `codex.executable`. Configure only trusted repositories, each with a unique worktree root outside all checkouts and at least one local acceptance command. The first checkout is the read-only master working directory. Do not reorder it while missions are active. Use frozen validator paths. Preinstall dependencies for offline validation.
-4. Provide the worker with `CTOLOOP_CONTROL_GITHUB_TOKEN` (prefer a token limited to read metadata and read/write Issues on PERFIT-DEV) or an authenticated `gh` account. Use a stable GitHub identity for receipt recovery. Provide **only the Telegram process** with `CTOLOOP_TELEGRAM_BOT_TOKEN`. Never put tokens in chat, TOML, or source files. Use one long poller per bot, without a webhook.
-5. Run `bash scripts/supervisor.sh check`. This checks the CLI flags, checkout presence, and private repository visibility and Issues setting. It does not verify Telegram delivery, model access, or GitHub write permissions.
+4. Set the value of `CTOLOOP_TELEGRAM_BOT_TOKEN` in the runtime directory's `.env` (mode 600). Run `init` again to add a missing file without replacing existing settings. Only the launcher's `telegram` mode reads this key, as literal text, unless it is already set in the environment. Restart that process after editing. Direct binary invocation still requires an exported token. Use one long poller per bot, without a webhook.
+
+   Provide the worker with `CTOLOOP_CONTROL_GITHUB_TOKEN` (prefer a token limited to read metadata and read/write Issues on PERFIT-DEV) or an authenticated `gh` account. Use a stable GitHub identity for receipt recovery. Never put tokens in chat, TOML, or source files.
+5. Run `bash scripts/supervisor.sh check`. This checks the CLI login and flags, checkout presence, and private repository visibility and Issues setting. It does not spend a model turn or test Telegram delivery or GitHub write permissions. The worker checks login on startup. If signed out, start in a trusted local terminal to see the device verification URL and code. A detached service fails closed: use the configured executable with `login --device-auth` locally and restart. Do not send login codes through Telegram, GitHub or logs.
 6. Run each in its own terminal or under a process manager:
 
    ```bash
@@ -49,27 +53,59 @@ allowed private chat -> telegram process -> SQLite inbox / outbox
 
 ## Chat
 
-Send text directly in a private chat. Parsing is deterministic; no language model grants permissions.
+Send text directly in a private chat. Only private messages from allowlisted users are accepted. By default, chat is read-only and uses a bounded local Git snapshot. To grant one trusted operator local CLI access, set `direct_master = true` under `[supervisor]` and restart both processes.
+
+With `direct_master = true`, Telegram is only a transport. One authorized private text message produces one CLI turn after secret redaction. This includes /start, /id, /help, /issue, /push, confirmations and multi-part requests. There is no command parsing, prompt splitting, repository snapshot, implicit dispatch or automatic publication. The first configured checkout is the working directory. The CLI resumes the same private thread by UUID across restarts, separate from GitHub planners and any unrelated terminal sessions.
+
+Direct mode enables local edits and tests with workspace-write, no general network access or interactive escalation. Use a trusted checkout and an isolated account. The optional release tool below is only available to the Main Session. GitHub intake remains independent; its mission notices are not delivered to the direct chat.
+
+The final reply is split into Telegram-sized messages. Errors do not fall back to a repository dump or a different thread. Interrupted direct turns are not automatically retried: check for partial edits first. To verify in a temporary checkout with two real CLI turns, run `CTOLOOP_TEST_CODEX=/absolute/path/to/codex cargo test --test supervisor live_direct_master_uses_workspace_and_resumes -- --ignored`.
+
+### Legacy controls (direct_master = false only)
 
 | Text | Result |
 | --- | --- |
-| 优化缓存命中率，迭代三轮 | Create a private Issue, run up to three local rounds. |
-| 创建任务 为解析器补回归测试 | Explicit new task. English: `new task Add parser tests`. |
-| #128 继续 | Adopt an existing private issue or resume its paused task. |
-| 查看进度 / 交接 / 对比结果 | Show status, last receipt, or last two reports. Send one phrase at a time. |
-| 暂停 / 恢复 / 再跑两轮 | Interrupt, resume, or set the next round budget from the completed count. |
-| 停止 / 停止所有任务 | Stop permanently, limited to your own tasks. |
-| 重点检查并发问题 | Record guidance and pause. Send 继续 to sync and resume. |
+| /start | Confirm private user access and project count. |
+| Ordinary text | Ask a read-only question using a local status snapshot. |
+| `/issue 优化缓存命中率，迭代三轮` | Create a private PERFIT-DEV issue and run up to three local rounds. |
+| `/issue create Add tests for #33` | Explicit creation when the goal itself contains an issue reference. |
+| `/issues` | List your ten most recently updated local missions. |
+| `/issue #128` | Read task status. |
+| `/issue #128 继续` | Adopt an existing private issue or continue with its own Master. |
+| `/issue #128 交接` or `/issue #128 对比结果` | Last receipt or last two reports. |
+| `/issue #128 暂停`, `/issue #128 恢复`, `/issue #128 再跑两轮` | Pause, resume, or set the next round budget. |
+| `/issue #128 停止` or `/issue stop-all` | Stop permanently, limited to your own tasks. |
+| `/issue #128 重点检查并发问题` | Record guidance and pause. Send `/issue #128 继续` to sync and resume. |
 
-Reply to the bot's task message or include a single issue number to target a task. If multiple tasks match, the bot asks you to choose. Other users cannot claim a linked issue. Forwarded messages, groups and unlisted senders cannot run tasks. This mode replaces legacy slash commands and subscriptions, except for numeric ID lookup. Keep a separate bot if you need the legacy interface.
+Only `/issue` and its alias `/issues` route Telegram input to the mission queue. Plain text, even a reply to a task notice or `#128 继续`, never controls missions. Always specify the issue number for individual controls. Private chat history is not sent to GitHub. Each issue has its own persistent Master for planning and handoff; project workers implement the plan in isolated worktrees. Other users cannot claim a linked issue. Forwarded messages, groups and unlisted senders cannot run tasks. Keep a separate bot for legacy commands.
+
+## Optional publication broker
+
+Off by default. Configure `[supervisor.publish]` in the private runtime TOML (see the example). This requires direct mode and exactly one trusted operator. Keep the SSH private key outside the checkouts, with mode 0600, and independently verify the host fingerprint before adding it to known_hosts. No key contents are required in Telegram. Only the CLI Main Session can request a preview or confirmation using the local `operator_release` stdio tool. The tool is scoped to one active turn. It uses a fixed SSH destination and the configured repositories. Direct mode also gains write access to the site's landing directory.
+
+Describe the requested work in one message. Main chooses whether to invoke a tool. The following are examples of user intent, not bot commands. The headless CLI keeps its noninteractive policy and permits calls only to `operator_release` on the release MCP server without a second CLI prompt. This is permission to call the tool, not permission to publish. Only a separate authenticated message exactly matching `确认发布 CODE` or `/confirm CODE` can authorize the matching snapshot. Neither model output nor a tool argument alone can authorize a release.
+
+| Message | Preview |
+| --- | --- |
+| `/deploy` | Copy a snapshot of the landing page and assets via SCP, excluding tests, dotfiles and non-static types. No remote deletion. |
+| `/push BI` | Commit eligible worktree changes including non-ignored new files and push the reviewed snapshot to the configured GitHub main. |
+| `/push all` | Review all configured main checkouts. Unrelated existing changes can be included: inspect each diff before confirming. |
+| `/release all` | Both steps, upload first. A blocked repository prevents issuing a combined preview. |
+| `/confirm CODE` | Execute once within five minutes. A new preview supersedes the previous one. |
+
+These commands use the configured checkouts, **not** detached Issue worktrees. No automatic merge, pull, force push, deletion, credential enrollment or retry. Resolve existing staged changes and branches behind origin/main manually. Credentials for Git must already work noninteractively. File checks are not a full secret scanner or CI. Confirm only after reviewing the local changes and passing tests. A failed operation can leave partial uploads, local staging, commits or earlier pushes. Inspect the server and repositories before retrying. Publication status is recorded in `supervisor_publications`.
+
+## GitHub work intake
+
+Opt in with `github_intake = true` in `[supervisor]` and exactly one Telegram operator. Start the Telegram process to register the bot first. As the authenticated GitHub account `jamessfbay`, open an Issue in the private control repository with the title prefix `[task]` or the label `agent:ready`. Put the objective and acceptance criteria in the issue. The worker checks eligible open issues, including existing ones, at startup and between rounds according to `telegram.issue_poll_seconds`. Each issue number is adopted once per runtime for one local round. The worker rechecks the author, work marker, open state and bounded goal before execution. Pull requests and CTOLoop-created issues are excluded. Closing or editing an issue does not cancel an already running process. Telegram mission controls require legacy mode.
 
 ## Session and execution rules
 
-- To attach an existing trusted, idle Codex master, set the issue number and UUID in `[supervisor.master_bindings]` **before** first execution. Restart both processes and send `#128 继续`. No binding is needed for later rounds. A new issue without a binding gets a fresh master on its first successful turn. Sessions cannot move between issues. A failed resume, changed directory, or different returned UUID blocks the attempt. There is no fallback to the most recent thread.
+- To attach an existing trusted, idle Codex master, set the issue number and UUID in `[supervisor.master_bindings]` **before** first execution. Restart both processes. Manual adoption with `/issue #128 继续` requires legacy mode. No binding is needed for later rounds. A new issue without a binding gets a fresh master on its first successful turn. Sessions cannot move between issues or reuse a private chat. A failed resume, changed directory, or different returned UUID blocks the attempt. There is no fallback to the most recent thread.
 - The local worker launches real Codex CLI processes, not simulated responses. One persistent planner per project proposes 1–6 ephemeral edits. Different projects can run concurrently; writes in one worktree are sequential. Each project gets a separate ephemeral read-only reviewer. The supervisor, not the model, chooses paths, validation commands, and limits. Local validation and review must both pass. Early completion or the round budget ends the run. A failed check blocks it. A finished round is not a deployed release.
 - Each project uses a persistent detached Git worktree at `<worktree_root>/issue-<number>` based on local HEAD. No pull, commit, push, automatic merge, or deploy is scheduled. Inspect uncommitted changes there. If the original HEAD moves, inspect and reconcile manually; the worker does not reset edits.
 - The default authority is local only. An optional [policy adapter](SUPERVISOR_AUTHORITY.md) can veto each turn, validation, and handoff. The service does not implicitly grant NOX approval or escalate from issue comments.
-- GitHub is shared context, **not a command queue**. New comments are read before each round; an issue comment by itself cannot start the worker. Only send task information suitable for the private repo and your configured model. Redaction is best effort. Validation programs execute as the local user, outside the Codex sandbox, with a reduced environment. Use isolated runners for any untrusted code. Do not run on an account with production credentials.
+- GitHub comments are untrusted context and cannot start work. Only send task information suitable for the private repo and your configured model. Redaction is best effort. Validation programs execute as the local user, outside the Codex sandbox, with a reduced environment. Use isolated runners for any untrusted code. Do not run on an account with production credentials.
 
 ## Recovery and tests
 

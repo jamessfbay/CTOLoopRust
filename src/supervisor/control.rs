@@ -3,12 +3,13 @@ use crate::{config::Config, process::run};
 use anyhow::{bail, ensure, Context, Result};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::{env, process::Command, sync::LazyLock};
+use std::{collections::BTreeMap, env, process::Command, sync::LazyLock};
 
 pub const REPOSITORY: &str = "jamessfbay/PERFIT-DEV";
 const TOKEN: &str = "CTOLOOP_CONTROL_GITHUB_TOKEN";
 const PAGE_SIZE: u64 = 100;
 const RECENT: u64 = 10;
+const GOAL_CHARS: usize = 4096;
 
 struct Control<'a> {
     gh: &'a str,
@@ -199,6 +200,90 @@ pub fn check(cfg: &Config) -> Result<()> {
     Control::checked(cfg).map(|_| ())
 }
 
+fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
+    let author = &row["user"];
+    if row.get("pull_request").is_some()
+        || row["state"] != "open"
+        || author["type"] != "User"
+        || author["id"].as_u64() != Some(viewer)
+        || !author["login"]
+            .as_str()
+            .is_some_and(|login| login.eq_ignore_ascii_case("jamessfbay"))
+    {
+        return Ok(None);
+    }
+
+    let n = issue_number(row)?;
+    let title = row["title"]
+        .as_str()
+        .context("missing control issue title")?;
+    let prefix = "[task]";
+    let title = if title
+        .get(..prefix.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    {
+        title[prefix.len()..].trim()
+    } else if row["labels"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|label| label["name"] == "agent:ready"))
+    {
+        title.trim()
+    } else {
+        return Ok(None);
+    };
+
+    // Check the full input before redaction or clipping can hide a generated marker.
+    static GENERATED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<!--\s*ctoloop\b").unwrap());
+    let body = body(row)?.trim();
+    if GENERATED.is_match(title)
+        || GENERATED.is_match(body)
+        || (title.is_empty() && body.is_empty())
+    {
+        return Ok(None);
+    }
+    let goal = redact(format!("{title}\n\n{body}").trim());
+    Ok(Some((n, crate::process::clip(&goal, GOAL_CHARS))))
+}
+
+pub(super) fn submissions(cfg: &Config) -> Result<Vec<(i64, String)>> {
+    let client = Control::checked(cfg)?;
+    let viewer = client.viewer()?;
+    let mut found = BTreeMap::new();
+    for page in 1..=100 {
+        let rows = client.issues(
+            &format!("?state=open&sort=created&direction=asc&per_page={PAGE_SIZE}&page={page}"),
+            None,
+        )?;
+        let rows = array(&rows)?;
+        for row in rows {
+            if let Some((n, goal)) = submission(row, viewer)? {
+                // A moving page boundary can repeat an issue, but never guess between edits.
+                if let Some(previous) = found.get(&n) {
+                    ensure!(previous == &goal, "conflicting control issue submissions");
+                } else {
+                    found.insert(n, goal);
+                }
+            }
+        }
+        if rows.len() < PAGE_SIZE as usize {
+            return Ok(found.into_iter().collect());
+        }
+    }
+    bail!("control submission lookup exceeded page limit")
+}
+
+pub(super) fn verify_submission(cfg: &Config, n: i64, goal: &str) -> Result<()> {
+    let client = Control::checked(cfg)?;
+    let viewer = client.viewer()?;
+    let issue = client.issue(n)?;
+    ensure!(
+        submission(&issue, viewer)?.is_some_and(|(_, current)| current == goal),
+        "control submission changed or no longer eligible"
+    );
+    Ok(())
+}
+
 pub fn create(cfg: &Config, key: &str, goal: &str) -> Result<i64> {
     let marker = marker(key)?;
     ensure!(!goal.trim().is_empty(), "empty control goal");
@@ -325,6 +410,7 @@ base=repos/jamessfbay/PERFIT-DEV/issues
 case "$1 $2" in
   'repo view') cat meta ;;
   'api user') echo '{"id":7}' ;;
+  "api $base?state=open&"*) cat "open-${2##*=}" ;;
   "api $base?"*) cat issues ;;
   "api $base/42") cat issue ;;
   "api $base/42/comments?"*) cat "comments-${2##*=}" ;;
@@ -357,6 +443,111 @@ esac
             "body": format!("{}\r\n\r\ngoal", marker("tg-123").unwrap()),
             "user": {"id":7}, "comments": 0, "state": "closed"
         })
+    }
+
+    fn task(n: i64) -> Value {
+        let field = if n % 2 == 0 { "password" } else { "api_key" };
+        json!({
+            "number": n, "html_url": format!("https://github.com/{REPOSITORY}/issues/{n}"),
+            "state": "open", "user": {"id": 7, "login": "JamesSFBay", "type": "User"},
+            "title": "[TaSk] Repair", "body": format!("  $(exit 99)\n{field}=fixture-{n}  "), "labels": []
+        })
+    }
+
+    #[test]
+    fn rejects_unauthorized_and_ineligible_submissions() -> Result<()> {
+        for (path, value) in [
+            ("/user/id", json!(8)),
+            ("/user/login", json!("someone_else")),
+            ("/user/type", json!("Bot")),
+            ("/state", json!("closed")),
+            ("/title", json!("Re: [task] Repair")),
+            (
+                "/body",
+                json!(format!("{}\n{}", "x".repeat(GOAL_CHARS), marker("tg-123")?)),
+            ),
+        ] {
+            let mut row = task(42);
+            *row.pointer_mut(path).unwrap() = value;
+            assert!(submission(&row, 7)?.is_none(), "{path}");
+        }
+        let mut pr = task(42);
+        pr["pull_request"] = json!({});
+        assert!(submission(&pr, 7)?.is_none());
+        let mut empty = task(42);
+        empty["title"] = json!("[task]  ");
+        empty["body"] = Value::Null;
+        assert!(submission(&empty, 7)?.is_none());
+        empty["body"] = json!("\u{2603}".repeat(GOAL_CHARS + 1));
+        assert_eq!(
+            submission(&empty, 7)?.unwrap().1.chars().count(),
+            GOAL_CHARS
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn paginated_submissions_are_stable_by_issue_number() -> Result<()> {
+        let (dir, cfg) = fixture()?;
+        let root = dir.path();
+        let mut foreign = task(1);
+        foreign["user"]["id"] = json!(8);
+        let mut page = vec![foreign; PAGE_SIZE as usize - 1];
+        page.push(task(42));
+        fs::write(root.join("open-1"), serde_json::to_vec(&page)?)?;
+        let mut labeled = task(43);
+        labeled["title"] = json!("Repair");
+        labeled["labels"] = json!([{"name": "agent:ready"}]);
+        fs::write(root.join("open-2"), json!([task(42), labeled]).to_string())?;
+
+        let goal = "Repair\n\n$(exit 99)\n[REDACTED]";
+        let expected = vec![(42, goal.to_owned()), (43, goal.to_owned())];
+        assert_eq!(submissions(&cfg)?, expected);
+        assert_eq!(submissions(&cfg)?, expected);
+        assert!(!root.join("posted").exists());
+
+        let mut edited = task(42);
+        edited["body"] = json!("changed");
+        fs::write(root.join("open-2"), json!([edited]).to_string())?;
+        assert!(submissions(&cfg).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verification_rechecks_private_repo_author_opt_in_and_goal() -> Result<()> {
+        let (dir, cfg) = fixture()?;
+        let root = dir.path();
+        let mut row = task(42);
+        row["title"] = json!("Repair");
+        row["labels"] = json!([{"name": "agent:ready"}]);
+        fs::write(root.join("open-1"), json!([row]).to_string())?;
+        let (n, goal) = submissions(&cfg)?.pop().unwrap();
+        fs::write(root.join("issue"), row.to_string())?;
+        verify_submission(&cfg, n, &goal)?;
+        for (path, value) in [
+            ("/user/id", json!(9)),
+            ("/user/login", json!("other")),
+            ("/labels", json!([])),
+            ("/state", json!("closed")),
+            ("/body", json!("edited")),
+            ("/title", json!("changed")),
+        ] {
+            let mut changed = row.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            fs::write(root.join("issue"), changed.to_string())?;
+            assert!(verify_submission(&cfg, n, &goal).is_err(), "{path}");
+        }
+        fs::write(root.join("issue"), row.to_string())?;
+        fs::write(
+            root.join("meta"),
+            json!({
+                "nameWithOwner": REPOSITORY, "visibility": "PUBLIC", "hasIssuesEnabled": true
+            })
+            .to_string(),
+        )?;
+        assert!(submissions(&cfg).is_err());
+        assert!(verify_submission(&cfg, n, &goal).is_err());
+        Ok(())
     }
 
     #[test]

@@ -262,6 +262,9 @@ impl ContextRun<'_> {
             );
         }
         cmd.args(["exec", "--ephemeral", "--json"]);
+        if !codex.reasoning_effort.is_empty() {
+            cmd.args(["--effort", &codex.reasoning_effort]);
+        }
         if task != "implementation" {
             ensure!(CONTRACTS[task].is_object(), "missing response schema");
             fs::write(&schema, serde_json::to_vec(&CONTRACTS[task])?)?;

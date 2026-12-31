@@ -143,6 +143,9 @@ enum Action {
     },
     /// Poll GitHub and run active durable workers until stopped.
     Watch,
+    /// Internal stdio tool for a single authenticated Codex turn.
+    #[command(hide = true)]
+    MasterReleaseTool { nonce: String },
     /// Run the private issue supervisor separately from Telegram long polling.
     Supervise {
         /// Run at most one queued round, then exit.
@@ -341,12 +344,13 @@ fn main() -> Result<()> {
             force,
             selection,
         } => ctoloop_rust::auth::login(&s.cfg, list, force, selection)?,
+        Action::MasterReleaseTool { nonce } => ctoloop_rust::supervisor::serve_tool(&s, &nonce)?,
         Action::Supervise { once, check } => {
             handle_stop_signals();
             if check {
                 ctoloop_rust::supervisor::check(&s)?;
             } else {
-                ctoloop_rust::supervisor::run(&s, once)?
+                ctoloop_rust::supervisor::start(&s, once)?
             }
         }
         Action::Watch => {

@@ -1,9 +1,12 @@
 //! Private issue missions use a separate queue from the existing PR delivery service.
 mod authority;
+mod chat;
 mod codex;
 mod control;
 mod intent;
+mod login;
 mod messages;
+mod publish;
 mod round;
 mod workspace;
 
@@ -20,11 +23,15 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
 pub use messages::ingest;
+pub use publish::serve_tool;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
+    pub direct_master: bool,
+    pub publish: publish::Settings,
+    pub github_intake: bool,
     pub max_projects: usize,
     pub max_workers_per_project: usize,
     pub round_timeout_seconds: u64,
@@ -35,6 +42,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            direct_master: false,
+            publish: Default::default(),
+            github_intake: false,
             max_projects: 3,
             max_workers_per_project: 6,
             round_timeout_seconds: 7200,
@@ -55,6 +65,22 @@ impl Settings {
             "supervisor requires Telegram private user IDs and allow_issue_writes"
         );
         ensure!(
+            !self.direct_master
+                || cfg
+                    .telegram
+                    .as_ref()
+                    .is_some_and(|t| t.allowed_user_ids.len() == 1),
+            "direct_master requires exactly one trusted Telegram owner"
+        );
+        ensure!(
+            !self.github_intake
+                || cfg
+                    .telegram
+                    .as_ref()
+                    .is_some_and(|t| t.allowed_user_ids.len() == 1),
+            "GitHub intake requires exactly one trusted Telegram owner"
+        );
+        ensure!(
             (1..=8).contains(&self.max_projects)
                 && (1..=6).contains(&self.max_workers_per_project)
                 && (10..=86400).contains(&self.round_timeout_seconds),
@@ -65,6 +91,7 @@ impl Settings {
                 && cfg.repositories.iter().all(|r| !r.validation.is_empty()),
             "supervised projects require validation commands"
         );
+        self.publish.validate(cfg)?;
         let mut unique = std::collections::HashSet::new();
         for (number, id) in &self.master_bindings {
             ensure!(
@@ -109,6 +136,7 @@ pub fn init(s: &Service) -> Result<()> {
 
 pub fn check(s: &Service) -> Result<()> {
     init(s)?;
+    login::ensure_login(&s.cfg, true)?;
     for repo in &s.cfg.repositories {
         ensure!(
             std::path::Path::new(&repo.path).join(".git").exists(),
@@ -122,6 +150,12 @@ pub fn check(s: &Service) -> Result<()> {
         &s.cfg.repositories[0],
     );
     let help = crate::process::run(cmd.args(["exec", "--help"]), "", 10)?.checked()?;
+    if !s.cfg.codex.reasoning_effort.is_empty() {
+        ensure!(
+            help.contains("--effort"),
+            "configured Codex CLI lacks --effort"
+        );
+    }
     for flag in [
         "--ignore-user-config",
         "--ignore-rules",
@@ -131,12 +165,57 @@ pub fn check(s: &Service) -> Result<()> {
     ] {
         ensure!(help.contains(flag), "configured Codex CLI lacks {flag}");
     }
-    control::check(&s.cfg)?;
+    if s.cfg.supervisor.github_intake {
+        println!(
+            "Eligible private GitHub submissions: {}",
+            control::submissions(&s.cfg)?.len()
+        );
+    } else {
+        control::check(&s.cfg)?;
+    }
     println!(
         "Private {} and Codex CLI checked; {} configured projects. No task started.",
         control::REPOSITORY,
         s.cfg.repositories.len()
     );
+    Ok(())
+}
+
+fn intake(s: &Service) -> Result<()> {
+    let mut db = s.db.conn()?;
+    let Some(bot) = db
+        .query_row(
+            "SELECT bot FROM supervisor_gateway WHERE singleton=1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        anyhow::bail!("waiting for Telegram getMe before accepting private issues");
+    };
+    let owner = s
+        .cfg
+        .telegram
+        .as_ref()
+        .context("missing operator")?
+        .allowed_user_ids[0];
+    let submissions = control::submissions(&s.cfg)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (issue, goal) in submissions {
+        if tx.execute(
+            "INSERT INTO missions(bot,owner,issue,goal,state,target,updated,creation_key)
+          VALUES(?,?,?,?,'queued',1,?,?) ON CONFLICT(issue) DO NOTHING",
+            params![bot, owner, issue, goal, now(), format!("github-{issue}")],
+        )? == 1
+        {
+            notice(
+                &tx,
+                tx.last_insert_rowid(),
+                &format!("已接收 GitHub 工作 PERFIT-DEV #{issue}，等待本地执行。"),
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -208,6 +287,10 @@ impl Mission {
         let issue = match self.issue {
             Some(n) => n,
             None => {
+                ensure!(
+                    self.key.starts_with(messages::ISSUE_REQUEST),
+                    "没有明确的建单请求，未创建 Issue。请重新发送「/issue 具体目标」"
+                );
                 let n = control::create(&s.cfg, &self.key, &self.goal)
                     .context("create private issue")?;
                 db.execute(
@@ -225,6 +308,11 @@ impl Mission {
             |r| r.get(0),
         )?;
         if !pending {
+            if self.key.starts_with("github-") {
+                ensure!(s.cfg.supervisor.github_intake, "GitHub intake disabled");
+                control::verify_submission(&s.cfg, issue, &self.goal)
+                    .context("GitHub assignment changed or withdrawn")?;
+            }
             let mut q = db.prepare(
                 "SELECT id,text FROM mission_guidance WHERE mission=? AND published=0 ORDER BY id",
             )?;
@@ -251,7 +339,7 @@ impl Mission {
                 &db,
                 self.id,
                 &format!(
-                    "PERFIT-DEV #{issue} · 第 {}/{} 轮开始",
+                    "PERFIT-DEV #{issue} · 第 {}/{} 轮开始 · Issue Master",
                     self.round, self.target
                 ),
             )?;
@@ -340,6 +428,24 @@ impl Mission {
     }
 }
 
+pub fn start(s: &Service, once: bool) -> Result<()> {
+    login::ensure_login(&s.cfg, !once)?;
+    eprintln!(
+        "Codex configuration: model={}, effort={}",
+        if s.cfg.codex.model.is_empty() {
+            "default"
+        } else {
+            &s.cfg.codex.model
+        },
+        if s.cfg.codex.reasoning_effort.is_empty() {
+            "default"
+        } else {
+            &s.cfg.codex.reasoning_effort
+        }
+    );
+    run(s, once)
+}
+
 pub fn run(s: &Service, once: bool) -> Result<()> {
     init(s)?;
     let lock = OpenOptions::new()
@@ -356,20 +462,65 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
         "UPDATE mission_turns SET state='interrupted',finished=? WHERE state='running'",
         [now()],
     )?;
+    tx.execute("INSERT INTO mission_notices(bot,owner,message)
+        SELECT bot,owner,'上次 Codex 会话被中断，操作可能已部分执行。请检查后再继续，未自动重跑。' FROM supervisor_active_turn",[])?;
+    tx.execute("DELETE FROM supervisor_release_context", [])?;
+    tx.execute("DELETE FROM supervisor_active_turn", [])?;
+    tx.execute(
+        "UPDATE supervisor_publications SET status='interrupted' WHERE status='running'",
+        [],
+    )?;
     tx.execute("INSERT INTO mission_notices(bot,owner,mission,message)
-        SELECT bot,owner,id,'执行进程中断，任务已暂停。检查工作树后回复「继续」。' FROM missions WHERE state='running'",[])?;
+        SELECT bot,owner,id,'执行进程中断，任务已暂停。检查工作树后请用 /issues 查看任务，再用 /issue #编号 继续。' FROM missions WHERE state='running'",[])?;
     tx.execute(
         "UPDATE missions SET state='paused',revision=revision+1 WHERE state='running'",
         [],
     )?;
     tx.commit()?;
+    if once {
+        chat::answer_one(s)?;
+        return dispatch(s, true);
+    }
+    eprintln!(
+        "Supervisor ready: {} projects, {} authorized user(s), GitHub intake: {}.",
+        s.cfg.repositories.len(),
+        s.cfg.telegram.as_ref().unwrap().allowed_user_ids.len(),
+        s.cfg.supervisor.github_intake
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| chat::serve(s));
+        let result = dispatch(s, false);
+        STOP.store(true, Ordering::Relaxed);
+        result
+    })
+}
+
+fn dispatch(s: &Service, once: bool) -> Result<()> {
+    let mut db = s.db.conn()?;
+    let mut checked = None::<std::time::Instant>;
+    let interval = Duration::from_secs(
+        s.cfg
+            .telegram
+            .as_ref()
+            .context("missing Telegram configuration")?
+            .issue_poll_seconds,
+    );
     while !STOP.load(Ordering::Relaxed) {
+        if s.cfg.supervisor.github_intake && checked.is_none_or(|at| at.elapsed() >= interval) {
+            if let Err(e) = intake(s) {
+                eprintln!("Private issue intake: {e}");
+                if once {
+                    return Err(e);
+                }
+            }
+            checked = Some(std::time::Instant::now());
+        }
         if let Some(job) = claim(s)? {
             if let Err(error) = job.execute(s) {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if tx.execute("UPDATE missions SET state='blocked',updated=? WHERE id=? AND revision=? AND state='running'",
                     params![now(),job.id,job.revision])?==1{
-                    notice(&tx,job.id,&format!("任务 {} 暂停：{}。检查后回复「继续」。",job.id,clip(&error.to_string(),150)))?;
+                    notice(&tx,job.id,&format!("任务 {} 暂停：{}。请用 /issues 查看任务，再用 /issue #编号 继续。",job.id,clip(&error.to_string(),150)))?;
                 }
                 tx.commit()?;
                 if once {

@@ -142,16 +142,24 @@ impl Bot<'_> {
         let db = self.service.db.conn()?;
         let mut stmt = db.prepare(
             "SELECT id,owner,message FROM mission_notices
-            WHERE bot=? AND sent_id IS NULL AND retry_at<=? ORDER BY id LIMIT 30",
+            WHERE bot=? AND sent_id IS NULL AND retry_at<=?
+              AND (NOT ? OR mission IS NULL) ORDER BY id LIMIT 30",
         )?;
         let messages = stmt
-            .query_map(params![self.id, Utc::now().timestamp()], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
+            .query_map(
+                params![
+                    self.id,
+                    Utc::now().timestamp(),
+                    self.service.cfg.supervisor.direct_master
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (id, owner, text) in messages {
             if !self.allowed(owner) {
@@ -214,7 +222,8 @@ impl Bot<'_> {
             // Commit a plain-text command and its inbox cursor together.
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let plain = self.service.cfg.supervisor.enabled
-                && string(&update["message"]["text"]).trim() != "/id";
+                && (self.service.cfg.supervisor.direct_master
+                    || string(&update["message"]["text"]).trim() != "/id");
             if plain {
                 crate::supervisor::ingest(self.service, &tx, self.id, &update["message"])?;
             }
@@ -320,6 +329,16 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
     };
     if service.cfg.supervisor.enabled {
         crate::supervisor::init(service)?;
+        service.db.conn()?.execute(
+            "INSERT INTO supervisor_gateway(singleton,bot) VALUES(1,?)
+            ON CONFLICT(singleton) DO UPDATE SET bot=excluded.bot",
+            [bot_id],
+        )?;
+        eprintln!(
+            "Telegram @{} verified; private allowlist: {} user(s).",
+            bot.username,
+            settings.allowed_user_ids.len()
+        );
     }
     if once {
         bot.receive(0)?;

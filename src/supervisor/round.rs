@@ -158,7 +158,20 @@ impl Round<'_> {
         } else {
             None
         };
+        if let Some(id) = session {
+            ensure!(
+                !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM supervisor_chats WHERE thread=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "private chat thread cannot be used by a mission"
+            );
+        }
         let op = match mode {
+            Mode::Chat | Mode::DirectMaster => {
+                anyhow::bail!("conversation cannot be a mission step")
+            }
             Mode::Worker => "work",
             Mode::Review => "review",
             _ => "plan",
@@ -174,6 +187,7 @@ impl Round<'_> {
                 mode,
                 timeout,
                 &self.cancellation(),
+                None,
             )?;
             if persistent && saved.is_none() {
                 db.execute(
