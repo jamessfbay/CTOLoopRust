@@ -68,7 +68,10 @@ fn check(
     input_hash: &str,
 ) -> Result<String> {
     ensure!(
-        matches!(operation, "plan" | "work" | "review" | "verify" | "handoff"),
+        matches!(
+            operation,
+            "attachment" | "plan" | "work" | "review" | "verify" | "handoff"
+        ),
         "unsupported supervisor operation"
     );
     ensure!(

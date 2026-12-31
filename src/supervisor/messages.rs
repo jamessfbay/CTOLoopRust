@@ -44,7 +44,7 @@ pub(crate) fn private_sender(s: &Service, message: &serde_json::Value) -> Option
     Some((owner, mid))
 }
 
-fn claim_input(db: &Connection, bot: i64, owner: i64, mid: i64) -> Result<bool> {
+pub(crate) fn claim_input(db: &Connection, bot: i64, owner: i64, mid: i64) -> Result<bool> {
     Ok(db.execute(
         "INSERT OR IGNORE INTO mission_input VALUES(?,?,?)",
         params![bot, owner, mid],
@@ -87,7 +87,7 @@ pub fn ingest(s: &Service, db: &Connection, bot: i64, message: &serde_json::Valu
     if text.trim().is_empty() || !claim_input(db, bot, owner, mid)? {
         return Ok(());
     }
-    // Direct mode has no command language. Keep the entire message in one turn.
+    // The Telegram poller handles session controls before dispatching regular chat.
     if s.cfg.supervisor.direct_master {
         return super::chat::enqueue(db, bot, owner, text);
     }

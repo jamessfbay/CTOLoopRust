@@ -1,9 +1,13 @@
 # Supervisor authority: local NOX adapter contract
 
 This is a CTOLoop subprocess protocol, not a NOX API or evidence of live
-approval. The supervisor only recognizes `plan`, `work`, `review`, `verify`
+approval. The supervisor only recognizes `attachment`, `plan`, `work`, `review`, `verify`
 and `handoff`. A policy can narrow this set, never grant commit, push,
 deployment or other operations.
+
+The optional `attachment` operation authorizes one GitHub file URL from the
+verified assignment before planning. Its input is the URL, not credentials.
+The resulting local reference and content digest accompany subsequent turns.
 
 With `[supervisor].authority_command = []` (default), a valid step returns
 `local-only:<step_hash>`. This is a local audit label, not a policy grant.

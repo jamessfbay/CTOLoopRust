@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Per-Issue state for the concurrent supervisor test. No network."""
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["FIX"])
+repo = "jamessfbay/PERFIT-DEV"
+base = f"repos/{repo}/issues"
+user = dict(id=7, type="User", login="jamessfbay")
+
+def read(name, default):
+    file = root / name
+    return json.loads(file.read_text()) if file.exists() else default
+
+def issue(n):
+    task = "Inspect the project."
+    if (root / "live").exists():
+        task = ("Using only local sandbox tools, read the file named result in the current checkout. "
+                "Return exactly the word in that file. No web, delegation, git operations or external actions.")
+        if n < 3:
+            task += (f" Before replying, request write permissions for this checkout and create only "
+                     f"proof-{n}.txt with that same word. Do not change any other file.")
+    return dict(number=n, user=user, html_url=f"https://github.com/{repo}/issues/{n}",
+                title=f"[task] Read fixture {n}", body=task, state="open",
+                comments=len(read(f"notes-{n}", [])), labels=read(f"labels-{n}", []))
+
+def api():
+    command, path = sys.argv[1:3]
+    if command == "repo":
+        return dict(nameWithOwner=repo, visibility="PRIVATE", hasIssuesEnabled=True)
+    if path == "user":
+        return user
+    if path.startswith(base+"?"):
+        return [issue(n) for n in range(1, 7 if (root / "extra").exists() else 6)]
+    num, _, action = path[len(base)+1:].partition("/")
+    n = int(num)
+    if not action:
+        return issue(n)
+    if action.startswith("labels"):
+        labels = issue(n)["labels"]
+        if action == "labels":
+            labels.extend(dict(name=name) for name in json.load(sys.stdin)["labels"])
+        else:
+            labels = [l for l in labels if l["name"] != action.split("/")[-1]]
+        (root / f"labels-{n}").write_text(json.dumps(labels))
+        return labels
+    assert action.startswith("comments")
+    notes = read(f"notes-{n}", [])
+    if action == "comments":
+        note = dict(id=len(notes)+1, user=user, issue_url=f"https://api.github.com/{base}/{n}",
+                    body=json.load(sys.stdin)["body"])
+        (root / f"notes-{n}").write_text(json.dumps(notes+[note]))
+        return note
+    return notes
+
+print(json.dumps(api()))

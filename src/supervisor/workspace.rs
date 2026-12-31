@@ -311,11 +311,22 @@ fn snapshot(run: &Run, repo: &Repo, cwd: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub fn verify(
+#[cfg(test)]
+fn verify(
     repo: &Repo,
     cwd: &Path,
     timeout: u64,
     cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<String> {
+    verify_observed(repo, cwd, timeout, cancelled, |_, _, _| {})
+}
+
+pub(super) fn verify_observed(
+    repo: &Repo,
+    cwd: &Path,
+    timeout: u64,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    mut observe: impl FnMut(usize, &str, Option<(i32, u128)>),
 ) -> Result<String> {
     let run = Run {
         start: Instant::now(),
@@ -341,15 +352,22 @@ pub fn verify(
     let digest = snapshot(&run, repo, cwd)?;
     let checks = freeze(cwd, &repo.validation)?;
     let mut passed = Vec::new();
-    for check in checks {
+    for (i, check) in checks.into_iter().enumerate() {
         let mut cmd = local(&check.argv[0], cwd)?;
         cmd.args(&check.argv[1..]);
+        let started = Instant::now();
+        observe(i + 1, &check.name, None);
         let out = run_cancellable(
             &mut cmd,
             "",
             run.remaining()?.min(check.timeout_seconds),
             cancelled,
         )?;
+        observe(
+            i + 1,
+            &check.name,
+            Some((out.code, started.elapsed().as_millis())),
+        );
         ensure!(out.code != 124, "validation {} timed out", check.name);
         ensure!(
             out.code == 0,

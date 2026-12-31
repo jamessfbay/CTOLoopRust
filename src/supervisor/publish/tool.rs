@@ -79,7 +79,7 @@ fn invoke(s: &Service, nonce: &str, args: &Value) -> Result<String> {
         }
         _ => anyhow::bail!("Unknown release operation"),
     };
-    handle(s, &db, bot, owner, &request)
+    handle(s, &db, bot, owner, &request, nonce)
 }
 
 fn response(s: &Service, nonce: &str, req: &Value) -> Value {
@@ -93,7 +93,7 @@ fn response(s: &Service, nonce: &str, req: &Value) -> Value {
         Some("ping") => json!({}),
         Some("tools/list") => json!({"tools":[{
             "name":"operator_release",
-            "description":"Preview a requested site upload, GitHub main push or both. Show full preview and code. Confirm only on the operator's separate exact confirmation message.",
+            "description":"Preview a requested site upload, GitHub main push or both. Telegram renders the preview with buttons. For a separate /confirm CODE message call confirm with exactly that code, never generate another preview.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["operation"],"properties":{
                 "operation":{"type":"string","enum":["preview_site","preview_push","preview_all_and_site","confirm"]},
                 "repository":{"type":"string","description":"Configured repository name or all for preview_push"},
@@ -208,7 +208,7 @@ argv = ["true"]
         [],
         |r| r.get(0),
     )?;
-    assert!(receipt.contains(&code));
+    assert!(receipt.contains("PREVIEW_READY") && !receipt.contains(&code));
     let confirm = json!({"operation":"confirm","code":code});
     assert!(invoke(&s, &first.nonce, &confirm).is_err());
     db.execute("DELETE FROM supervisor_release_context", [])?;

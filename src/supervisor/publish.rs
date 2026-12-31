@@ -544,7 +544,14 @@ fn claim(db: &Connection, bot: i64, owner: i64, code: &str) -> Result<(String, S
     .context("确认码错误、已使用或已过期")
 }
 
-fn handle(s: &Service, db: &Connection, bot: i64, owner: i64, text: &str) -> Result<String> {
+fn handle(
+    s: &Service,
+    db: &Connection,
+    bot: i64,
+    owner: i64,
+    text: &str,
+    nonce: &str,
+) -> Result<String> {
     let cfg = &s.cfg;
     ensure!(
         cfg.supervisor.publish.enabled && super::authorized(s, owner),
@@ -554,7 +561,15 @@ fn handle(s: &Service, db: &Connection, bot: i64, owner: i64, text: &str) -> Res
         let code = text.trim_start_matches("/confirm").trim();
         let (request, digest) = claim(db, bot, owner, code)?;
         let mut report = vec![];
-        let status = match execute(cfg, &request, &digest, &mut report) {
+        let mut run = || {
+            let _leases = cfg
+                .supervisor
+                .native_codex
+                .then(|| super::writes::Writes::publication(s, &request))
+                .transpose()?;
+            execute(cfg, &request, &digest, &mut report)
+        };
+        let status = match run() {
             Ok(()) => "done",
             Err(e) => {
                 report.push(format!(
@@ -571,10 +586,12 @@ fn handle(s: &Service, db: &Connection, bot: i64, owner: i64, text: &str) -> Res
         )?;
         return Ok(result);
     }
+    // Replacing a preview revokes the previous one even if the new checks fail.
     db.execute("UPDATE supervisor_publications SET status='superseded' WHERE bot=? AND owner=? AND status='pending'",params![bot,owner])?;
     let plan = prepare(cfg, text)?;
     let code = format!("{:012x}", rand::random::<u64>() & 0xffffffffffff);
-    db.execute(
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO supervisor_publications(code,bot,owner,request,digest,expires,status)
         VALUES(?,?,?,?,?,?,'pending')",
         params![
@@ -586,7 +603,18 @@ fn handle(s: &Service, db: &Connection, bot: i64, owner: i64, text: &str) -> Res
             Utc::now().timestamp() + 300
         ],
     )?;
-    Ok(format!("发布预览（尚未执行）\n{}\n快照 {}。请先核对本地差异和测试结果，确认后按顺序执行，不自动回滚。5 分钟内回复：\n确认发布 {code}\n或 /confirm {code}",plan.description,clip_id(&plan.digest)))
+    let description=format!("发布预览（尚未执行）\n{}\n\n快照 {} · 不自动回滚\n请核对以上内容，5 分钟内点击确认，过期自动撤回。",
+        control::redact(&plan.description),clip_id(&plan.digest));
+    ensure!(
+        tx.execute(
+            "INSERT OR REPLACE INTO supervisor_release_previews(nonce,code,description)
+        SELECT nonce,?,? FROM supervisor_release_context WHERE nonce=?",
+            params![code, description, nonce]
+        )? == 1,
+        "Inactive Master turn"
+    );
+    tx.commit()?;
+    Ok("Telegram will display the verified preview and confirmation buttons automatically. Do not repeat the preview or ask for a code. If no other information is needed reply exactly PREVIEW_READY.".into())
 }
 
 #[cfg(test)]

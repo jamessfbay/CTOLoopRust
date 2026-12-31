@@ -4,7 +4,7 @@ use super::*;
 use crate::{db::now, service::Service};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-const LABELS: [&str; 7] = [
+const LABELS: [&str; 8] = [
     "agent:ready",
     "agent:working",
     "agent:paused",
@@ -12,12 +12,17 @@ const LABELS: [&str; 7] = [
     "agent:stopped",
     "agent:review",
     "agent:done",
+    "agent:manual-done",
 ];
 
 pub(super) fn has_label(row: &Value, name: &str) -> bool {
-    row["labels"]
-        .as_array()
-        .is_some_and(|v| v.iter().any(|l| l["name"] == name))
+    row["labels"].as_array().is_some_and(|v| {
+        v.iter().any(|l| {
+            l["name"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(name))
+        })
+    })
 }
 
 pub(super) fn already_managed(row: &Value) -> bool {
@@ -38,6 +43,15 @@ pub(super) fn project(db: &Connection, id: i64) -> Result<&'static str> {
         "paused" => "agent:paused",
         "blocked" => "agent:blocked",
         "stopped" => "agent:stopped",
+        "done"
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mission_manual_done WHERE mission=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )? =>
+        {
+            "agent:manual-done"
+        }
         "done" if complete => "agent:done",
         "done" => "agent:review",
         _ => bail!("unknown mission state"),
@@ -79,6 +93,72 @@ fn transition(db: &Connection, id: i64, command: &str) -> Result<()> {
     Ok(())
 }
 
+// Called inside the same immediate transaction as the Telegram update cursor.
+pub(crate) fn stop_issue(db: &Connection, bot: i64, owner: i64, issue: i64) -> Result<String> {
+    let Some(id) = db
+        .query_row(
+            "SELECT id FROM missions WHERE bot=? AND owner=? AND issue=?",
+            params![bot, owner, issue],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok("未找到可操作的 Issue。".into());
+    };
+    transition(db, id, "/stop")?;
+    let active: i64 = db.query_row(
+        "SELECT count(*) FROM mission_turns WHERE mission=? AND state='running'",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok(match project(db, id)? {
+        "agent:stopped" if active > 0 => {
+            format!("PERFIT-DEV #{issue} · 已请求停止，等待 {active} 个执行回合退出。")
+        }
+        "agent:stopped" => {
+            format!("PERFIT-DEV #{issue} · 已停止，无运行中的 Worker。已有工作已保留。")
+        }
+        _ => format!("PERFIT-DEV #{issue} · 任务已结束，未更改状态。"),
+    })
+}
+
+fn reconcile_closure(db: &mut Connection, id: i64, row: &Value) -> Result<bool> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let manual = row["state"] == "closed" && row["state_reason"] == "completed";
+    let mut reopened = false;
+    if manual {
+        if project(&tx, id)? != "agent:done"
+            && tx.execute(
+                "INSERT OR IGNORE INTO mission_manual_done(mission,closed_at) VALUES(?,?)",
+                params![
+                    id,
+                    row["closed_at"]
+                        .as_str()
+                        .context("missing completion timestamp")?
+                ],
+            )? == 1
+        {
+            tx.execute(
+                "UPDATE missions SET state='done',revision=revision+1,updated=? WHERE id=?",
+                params![now(), id],
+            )?;
+        }
+    } else {
+        if tx.execute("DELETE FROM mission_manual_done WHERE mission=?", [id])? == 1 {
+            tx.execute(
+                "UPDATE missions SET state='paused',revision=revision+1,updated=? WHERE id=?",
+                params![now(), id],
+            )?;
+            reopened = true;
+        }
+        if row["state"] == "closed" {
+            transition(&tx, id, "/stop")?;
+        }
+    }
+    tx.commit()?;
+    Ok(reopened)
+}
+
 impl Control<'_> {
     fn reconcile(&self, db: &mut Connection, viewer: u64, id: i64, row: &Value) -> Result<()> {
         let n = issue_number(row)?;
@@ -96,22 +176,25 @@ impl Control<'_> {
                 "issue binding changed"
             );
         }
-        if row["state"] == "closed" {
-            transition(db, id, "/stop")?;
-        } else {
-            ensure!(row["state"] == "open", "invalid issue state");
+        ensure!(
+            row["state"] == "open" || row["state"] == "closed",
+            "invalid issue state"
+        );
+        let reopened = reconcile_closure(db, id, row)?;
+        if row["state"] == "open" {
             let mut withdrawn = false;
             if key.starts_with("github-") {
-                let mut original = row.clone();
-                if already_managed(row) {
-                    original["labels"] = json!([{"name":"agent:ready"}]);
-                }
-                withdrawn = submission(&original, viewer)?.is_none_or(|(_, g)| g != goal);
+                let allowed = if already_managed(row) {
+                    Some(n)
+                } else {
+                    self.auto_from
+                };
+                withdrawn = submission(row, viewer, allowed)?.is_none_or(|(_, g)| g != goal);
                 if withdrawn {
                     transition(db, id, "/pause")?;
                 }
             }
-            self.commands(db, viewer, id, n, row, withdrawn)?;
+            self.commands(db, viewer, id, n, row, withdrawn || reopened)?;
         }
         let label = project(db, id)?;
         if !has_label(row, label) {
@@ -222,9 +305,15 @@ pub(in crate::supervisor) fn sync(s: &Service, issue: i64, id: i64) -> Result<()
 }
 
 impl Inbox {
-    pub(in crate::supervisor) fn reconcile(&self, s: &Service, bot: i64, owner: i64) -> Result<()> {
+    pub(in crate::supervisor) fn reconcile(
+        &self,
+        s: &Service,
+        bot: i64,
+        owner: i64,
+    ) -> Result<Vec<i64>> {
         let client = Control {
             gh: &s.cfg.repositories[0].github.gh_executable,
+            auto_from: self.auto_from,
         };
         let mut db = s.db.conn()?;
         let entries = db
@@ -239,6 +328,7 @@ impl Inbox {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut ready = Vec::new();
         for (id, n, state) in entries {
             let result = if let Some(row) = self.rows.get(&n) {
                 client.reconcile(&mut db, self.viewer, id, row)
@@ -251,9 +341,11 @@ impl Inbox {
             };
             if let Err(err) = result {
                 eprintln!("PERFIT-DEV #{n} status: {err}");
+            } else if project(&db, id)? == "agent:ready" {
+                ready.push(id);
             }
         }
-        Ok(())
+        Ok(ready)
     }
 }
 

@@ -4,12 +4,16 @@ mod chat;
 mod codex;
 mod control;
 mod intent;
+mod journal;
 mod login;
 mod messages;
+mod native;
+pub(crate) mod permission;
 mod progress;
 mod publish;
 mod round;
 mod workspace;
+mod writes;
 
 use crate::{
     config::Config,
@@ -23,8 +27,9 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
+pub(crate) use control::status::stop_issue;
 pub use messages::ingest;
-pub(crate) use messages::{ingest_attachment, private_sender};
+pub(crate) use messages::{claim_input, ingest_attachment, private_sender};
 pub use publish::serve_tool;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -32,10 +37,14 @@ pub use publish::serve_tool;
 pub struct Settings {
     pub enabled: bool,
     pub direct_master: bool,
+    pub native_codex: bool,
+    pub max_concurrent_issues: usize,
     pub direct_write_all_repositories: bool,
     pub publish: publish::Settings,
     pub github_intake: bool,
     pub github_status: bool,
+    pub github_auto_from: Option<i64>,
+    pub github_attachments: bool,
     pub max_projects: usize,
     pub max_workers_per_project: usize,
     pub round_timeout_seconds: u64,
@@ -47,10 +56,14 @@ impl Default for Settings {
         Self {
             enabled: false,
             direct_master: false,
+            native_codex: false,
+            max_concurrent_issues: 5,
             direct_write_all_repositories: false,
             publish: Default::default(),
             github_intake: false,
             github_status: false,
+            github_auto_from: None,
+            github_attachments: false,
             max_projects: 3,
             max_workers_per_project: 6,
             round_timeout_seconds: 7200,
@@ -75,6 +88,11 @@ impl Settings {
             "supervisor requires Telegram private user IDs and allow_issue_writes"
         );
         ensure!(
+            !self.native_codex
+                || (self.direct_master && (!self.github_intake || self.github_status)),
+            "native_codex requires direct_master and status sync for GitHub intake"
+        );
+        ensure!(
             !self.direct_write_all_repositories || self.direct_master,
             "direct_write_all_repositories requires direct_master"
         );
@@ -85,6 +103,11 @@ impl Settings {
                     .as_ref()
                     .is_some_and(|t| t.allowed_user_ids.len() == 1),
             "direct_master requires exactly one trusted Telegram owner"
+        );
+        ensure!(
+            self.github_auto_from.is_none_or(|n| n > 0 && self.github_status)
+                && (!self.github_attachments || self.github_intake),
+            "github_auto_from requires a positive issue number and github_status; attachments require github_intake"
         );
         ensure!(
             !self.github_status || self.github_intake,
@@ -100,6 +123,7 @@ impl Settings {
         );
         ensure!(
             (1..=8).contains(&self.max_projects)
+                && (1..=32).contains(&self.max_concurrent_issues)
                 && (1..=6).contains(&self.max_workers_per_project)
                 && (10..=86400).contains(&self.round_timeout_seconds),
             "invalid supervisor bounds"
@@ -167,20 +191,25 @@ pub fn check(s: &Service) -> Result<()> {
         std::path::Path::new(&s.cfg.repositories[0].path),
         &s.cfg.repositories[0],
     );
-    let help = crate::process::run(cmd.args(["exec", "--help"]), "", 10)?.checked()?;
-    if !s.cfg.codex.reasoning_effort.is_empty() {
+    let native = s.cfg.supervisor.native_codex;
+    let help = crate::process::run(
+        cmd.args([if native { "app-server" } else { "exec" }, "--help"]),
+        "",
+        10,
+    )?
+    .checked()?;
+    if !native && !s.cfg.codex.reasoning_effort.is_empty() {
         ensure!(
             help.contains("--effort"),
             "configured Codex CLI lacks --effort"
         );
     }
-    for flag in [
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--ephemeral",
-        "--json",
-        "resume",
-    ] {
+    let flags: &[&str] = if native {
+        &["--stdio"]
+    } else {
+        &["--ignore-user-config", "--ignore-rules", "--json", "resume"]
+    };
+    for &flag in flags {
         ensure!(help.contains(flag), "configured Codex CLI lacks {flag}");
     }
     if s.cfg.supervisor.github_intake {
@@ -199,7 +228,7 @@ pub fn check(s: &Service) -> Result<()> {
     Ok(())
 }
 
-fn intake(s: &Service) -> Result<()> {
+fn intake(s: &Service) -> Result<Vec<i64>> {
     let mut db = s.db.conn()?;
     let Some(bot) = db
         .query_row(
@@ -241,12 +270,13 @@ fn intake(s: &Service) -> Result<()> {
     }
     tx.commit()?;
     if s.cfg.supervisor.github_status {
-        inbox.reconcile(s, bot, owner)?;
+        let ready = inbox.reconcile(s, bot, owner)?;
         if s.cfg.supervisor.issue_notifications() {
             inbox.notify_changes(&mut db, bot, owner)?;
         }
+        return Ok(ready);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 struct Mission {
@@ -261,14 +291,16 @@ struct Mission {
     last: String,
 }
 
-fn claim(s: &Service) -> Result<Option<Mission>> {
+fn claim(s: &Service, eligible: Option<&[i64]>) -> Result<Option<Mission>> {
     let mut db = s.db.conn()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = tx
         .query_row(
             "SELECT id,issue,goal,creation_key,revision,round,target,attempt,last,owner
-        FROM missions WHERE state='queued' ORDER BY updated,id LIMIT 1",
-            [],
+        FROM missions WHERE state='queued'
+          AND (?1 IS NULL OR id IN (SELECT value FROM json_each(?1)))
+        ORDER BY updated,id LIMIT 1",
+            [eligible.map(serde_json::to_string).transpose()?],
             |r| {
                 Ok((
                     Mission {
@@ -311,7 +343,7 @@ impl Mission {
             params![self.id,self.revision,self.attempt],|r|r.get::<_,bool>(0))?)).unwrap_or(false)
     }
 
-    fn execute(&self, s: &Service, interval: Duration) -> Result<()> {
+    fn execute(&self, s: &Service, interval: Option<Duration>) -> Result<()> {
         let db = s.db.conn()?;
         ensure!(self.live(s), "interrupted");
         let issue = match self.issue {
@@ -330,9 +362,11 @@ impl Mission {
                 n
             }
         };
-        if !s.cfg.supervisor.github_status {
+        // In native daemon mode a single poller owns all GitHub state
+        // transitions. Workers must not independently replay commands.
+        let Some(interval) = interval.filter(|_| s.cfg.supervisor.github_status) else {
             return self.execute_issue(s, issue);
-        }
+        };
         control::status::sync(s, issue, self.id)?;
         // Poll only this issue during a long round. The existing cancellation
         // token observes changes to the mission revision in SQLite.
@@ -346,7 +380,7 @@ impl Mission {
                         break;
                     }
                     let poll = if s.cfg.supervisor.issue_notifications() {
-                        intake(s)
+                        intake(s).map(|_| ())
                     } else {
                         control::status::sync(s, issue, self.id)
                     };
@@ -531,16 +565,20 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
         .context("supervisor already active for this runtime")?;
     let mut db = s.db.conn()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let recovery_time = now();
+    permission::discard(&tx)?;
+    tx.execute("DELETE FROM supervisor_live_sessions", [])?;
     tx.execute(
         "UPDATE mission_turns SET state='interrupted',finished=? WHERE state='running'",
-        [now()],
+        [&recovery_time],
     )?;
     tx.execute("INSERT INTO mission_notices(bot,owner,message)
         SELECT bot,owner,'上次 Codex 会话被中断，操作可能已部分执行。请检查后再继续，未自动重跑。' FROM supervisor_active_turn",[])?;
     tx.execute(
         "UPDATE supervisor_progress SET final_notice=(SELECT max(id) FROM mission_notices
          WHERE bot=supervisor_progress.bot AND owner=supervisor_progress.owner AND mission IS NULL),
-         next_at=0 WHERE final_notice IS NULL",
+         next_at=0 WHERE final_notice IS NULL AND NOT EXISTS (
+           SELECT 1 FROM supervisor_issue_progress i WHERE i.progress_id=supervisor_progress.id)",
         [],
     )?;
     tx.execute("DELETE FROM supervisor_release_context", [])?;
@@ -558,6 +596,7 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
         [],
     )?;
     tx.commit()?;
+    journal::recover(s, &db, &recovery_time);
     if once {
         chat::answer_one(s)?;
         return dispatch(s, true);
@@ -570,7 +609,11 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
     );
     std::thread::scope(|scope| {
         scope.spawn(|| chat::serve(s));
-        let result = dispatch(s, false);
+        let result = if s.cfg.supervisor.native_codex {
+            native_dispatch(s)
+        } else {
+            dispatch(s, false)
+        };
         STOP.store(true, Ordering::Relaxed);
         result
     })
@@ -596,12 +639,30 @@ fn dispatch(s: &Service, once: bool) -> Result<()> {
             }
             checked = Some(std::time::Instant::now());
         }
-        if let Some(job) = claim(s)? {
-            let result = job.execute(s, interval);
-            let mut failed = None;
-            if let Err(error) = result {
-                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                if tx.execute("UPDATE missions SET state='blocked',updated=? WHERE id=? AND revision=? AND state='running'",
+        if let Some(job) = claim(s, None)? {
+            run_job(s, &mut db, job, Some(interval), once)?;
+        } else if !once {
+            std::thread::sleep(Duration::from_secs(1))
+        }
+        if once {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn run_job(
+    s: &Service,
+    db: &mut rusqlite::Connection,
+    job: Mission,
+    interval: Option<Duration>,
+    once: bool,
+) -> Result<()> {
+    let result = job.execute(s, interval);
+    let mut failed = None;
+    if let Err(error) = result {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute("UPDATE missions SET state='blocked',updated=? WHERE id=? AND revision=? AND state='running'",
                     params![now(),job.id,job.revision])?==1{
                     let hint = if s.cfg.supervisor.github_status {
                         "请在对应 PERFIT-DEV Issue 下评论 /retry 重试。"
@@ -611,31 +672,108 @@ fn dispatch(s: &Service, once: bool) -> Result<()> {
                     notice(s,&tx,job.id,&format!("任务 {} 暂停：{}。{hint}",job.id,clip(&error.to_string(),150)))?;
                     failed=Some(error);
                 }
-                tx.commit()?;
+        tx.commit()?;
+    }
+    if interval.is_some() && s.cfg.supervisor.github_status {
+        if let Some(issue) =
+            db.query_row("SELECT issue FROM missions WHERE id=?", [job.id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })?
+        {
+            if let Err(e) = control::status::sync(s, issue, job.id) {
+                eprintln!("PERFIT-DEV #{issue} status pending: {e}");
             }
-            if s.cfg.supervisor.github_status {
-                if let Some(issue) =
-                    db.query_row("SELECT issue FROM missions WHERE id=?", [job.id], |r| {
-                        r.get::<_, Option<i64>>(0)
-                    })?
-                {
-                    if let Err(e) = control::status::sync(s, issue, job.id) {
-                        eprintln!("PERFIT-DEV #{issue} status pending: {e}");
-                    }
-                }
-            }
-            if let Some(error) = failed {
-                if once {
-                    return Err(error);
-                }
-                eprintln!("supervisor task {}: {error:#}", job.id);
-            }
-        } else if !once {
-            std::thread::sleep(Duration::from_secs(1))
-        }
-        if once {
-            break;
         }
     }
+    journal::finish(s, db, &job);
+    if let Some(error) = failed {
+        if once {
+            return Err(error);
+        }
+        eprintln!("supervisor task {}: {error:#}", job.id);
+    }
     Ok(())
+}
+
+// One owner for GitHub intake, label projection and comment cursors.
+// Only Codex execution occupies a slot. Keep polling even at capacity.
+fn native_dispatch(s: &Service) -> Result<()> {
+    use std::{thread, time::Instant};
+    let limit = s.cfg.supervisor.max_concurrent_issues;
+    let interval = Duration::from_secs(
+        s.cfg
+            .telegram
+            .as_ref()
+            .context("missing Telegram configuration")?
+            .issue_poll_seconds,
+    );
+    eprintln!("Native Codex App Server: independent Telegram Main, {limit} Issue slots, polling every {}s.",interval.as_secs());
+    thread::scope(|scope| {
+        let mut running = BTreeMap::<i64, thread::ScopedJoinHandle<'_, Result<()>>>::new();
+        let mut next = Instant::now();
+        let result = (|| -> Result<()> {
+            while !STOP.load(Ordering::Relaxed) {
+                while let Some(id) = running
+                    .iter()
+                    .find(|(_, h)| h.is_finished())
+                    .map(|(id, _)| *id)
+                {
+                    running
+                        .remove(&id)
+                        .unwrap()
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Issue worker panicked"))??;
+                    next = Instant::now();
+                }
+                if Instant::now() >= next {
+                    let mut eligible = if s.cfg.supervisor.github_intake {
+                        match intake(s) {
+                            Ok(ids) => Some(ids),
+                            Err(e) => {
+                                eprintln!("Private issue intake: {e}");
+                                Some(Vec::new())
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    next = Instant::now() + interval;
+                    if let Some(ids) = &mut eligible {
+                        ids.retain(|id| !running.contains_key(id));
+                    } else if !running.is_empty() {
+                        // No GitHub source: only drain historical local jobs.
+                        eligible = Some(Vec::new());
+                    }
+                    while running.len() < limit && !STOP.load(Ordering::Relaxed) {
+                        if eligible.as_ref().is_some_and(Vec::is_empty) {
+                            break;
+                        }
+                        let Some(job) = claim(s, eligible.as_deref())? else {
+                            break;
+                        };
+                        if let Some(ids) = &mut eligible {
+                            ids.retain(|id| *id != job.id);
+                        } else {
+                            eligible = Some(Vec::new())
+                        }
+                        eprintln!(
+                            "Issue #{} started ({}/{limit})",
+                            job.issue.unwrap_or_default(),
+                            running.len() + 1
+                        );
+                        running.insert(
+                            job.id,
+                            scope.spawn(move || run_job(s, &mut s.db.conn()?, job, None, false)),
+                        );
+                        // Reflect the whole batch in a single follow-up poll.
+                        next = Instant::now() + Duration::from_secs(1);
+                    }
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            Ok(())
+        })();
+        STOP.store(true, Ordering::Relaxed);
+        result
+    })
 }

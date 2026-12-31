@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS mission_issue_cursor (
     comment_count INTEGER NOT NULL,
     updated_at TEXT NOT NULL
 );
+-- GitHub completion is not a successful local verification receipt.
+CREATE TABLE IF NOT EXISTS mission_manual_done (
+    mission INTEGER PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,
+    closed_at TEXT NOT NULL
+);
 -- Per-recipient baseline. Issue zero marks a completed first scan, even if empty.
 CREATE TABLE IF NOT EXISTS supervisor_issue_feed (
     bot INTEGER NOT NULL,
@@ -99,7 +104,7 @@ CREATE TABLE IF NOT EXISTS supervisor_active_turn (
     bot INTEGER NOT NULL,
     owner INTEGER NOT NULL
 );
--- One disposable status per direct turn. Only the poller owns message_id.
+-- One disposable status per direct turn or active Issue. Only the poller owns message_id.
 CREATE TABLE IF NOT EXISTS supervisor_progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot INTEGER NOT NULL,
@@ -111,6 +116,56 @@ CREATE TABLE IF NOT EXISTS supervisor_progress (
     next_at INTEGER NOT NULL DEFAULT (unixepoch()+2),
     final_notice INTEGER
 );
+-- Separate ownership keeps Issue cleanup independent of private chat recovery.
+CREATE TABLE IF NOT EXISTS supervisor_issue_progress (
+    progress_id INTEGER PRIMARY KEY REFERENCES supervisor_progress(id) ON DELETE CASCADE,
+    issue INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    expires_at INTEGER
+);
+-- A session handle identifies one running turn, never a resumable thread.
+-- Issue zero denotes the private Telegram Main.
+CREATE TABLE IF NOT EXISTS supervisor_live_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    issue INTEGER NOT NULL,
+    turn INTEGER UNIQUE REFERENCES mission_turns(id) ON DELETE CASCADE,
+    progress INTEGER REFERENCES supervisor_progress(id) ON DELETE CASCADE,
+    started INTEGER NOT NULL DEFAULT (unixepoch()),
+    thread TEXT,
+    stopping INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(bot,owner,issue)
+);
+CREATE TRIGGER IF NOT EXISTS register_issue_main
+AFTER INSERT ON mission_turns WHEN NEW.role='master' AND NEW.state='running'
+BEGIN
+    INSERT INTO supervisor_live_sessions(bot,owner,issue,turn)
+    SELECT bot,owner,issue,NEW.id FROM missions WHERE id=NEW.mission
+      AND issue IS NOT NULL AND state='running' AND attempt=NEW.attempt;
+END;
+CREATE TRIGGER IF NOT EXISTS forget_issue_main
+AFTER UPDATE OF state ON mission_turns WHEN NEW.state!='running'
+BEGIN
+    DELETE FROM supervisor_live_sessions WHERE turn=NEW.id;
+END;
+CREATE INDEX IF NOT EXISTS progress_by_issue ON supervisor_issue_progress(issue);
+-- Only the latest sanitized public update, never a transcript.
+CREATE TABLE IF NOT EXISTS supervisor_commentary (
+    progress_id INTEGER PRIMARY KEY REFERENCES supervisor_progress(id) ON DELETE CASCADE,
+    body TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_finished_commentary
+AFTER UPDATE OF final_notice ON supervisor_progress WHEN NEW.final_notice IS NOT NULL
+BEGIN
+    DELETE FROM supervisor_commentary WHERE progress_id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS clear_inactive_issue_commentary
+AFTER UPDATE OF stage ON supervisor_issue_progress WHEN NEW.stage!='agent:working'
+BEGIN
+    DELETE FROM supervisor_commentary WHERE progress_id=NEW.progress_id;
+END;
 -- Only the current Master turn may invoke its optional release tool.
 CREATE TABLE IF NOT EXISTS supervisor_release_context (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -128,6 +183,12 @@ CREATE TABLE IF NOT EXISTS supervisor_images (
     question_id INTEGER PRIMARY KEY REFERENCES supervisor_questions(id) ON DELETE CASCADE,
     path TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS supervisor_approvals (
+    notice INTEGER PRIMARY KEY REFERENCES mission_notices(id) ON DELETE CASCADE,
+    nonce TEXT NOT NULL UNIQUE,
+    deadline INTEGER NOT NULL,
+    answer INTEGER CHECK(answer IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS supervisor_publications (
     code TEXT PRIMARY KEY,
     bot INTEGER NOT NULL,
@@ -137,4 +198,20 @@ CREATE TABLE IF NOT EXISTS supervisor_publications (
     expires INTEGER NOT NULL,
     status TEXT NOT NULL,
     result TEXT
+);
+-- Trusted broker output for this turn only. Do not parse model text for buttons.
+CREATE TABLE IF NOT EXISTS supervisor_release_previews (
+    nonce TEXT PRIMARY KEY,
+    code TEXT NOT NULL REFERENCES supervisor_publications(code),
+    description TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS forget_turn_preview
+AFTER DELETE ON supervisor_release_context
+BEGIN
+    DELETE FROM supervisor_release_previews WHERE nonce=OLD.nonce;
+END;
+CREATE TABLE IF NOT EXISTS supervisor_release_prompts (
+    notice INTEGER PRIMARY KEY REFERENCES mission_notices(id) ON DELETE CASCADE,
+    code TEXT NOT NULL REFERENCES supervisor_publications(code),
+    last_part INTEGER NOT NULL
 );

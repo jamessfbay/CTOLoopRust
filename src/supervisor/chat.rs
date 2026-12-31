@@ -122,6 +122,10 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
             params![q.bot, q.owner],
         )?;
         progress_id = Some(tx.last_insert_rowid());
+        tx.execute(
+            "INSERT INTO supervisor_live_sessions(bot,owner,issue,progress) VALUES(?,?,0,?)",
+            params![q.bot, q.owner, progress_id],
+        )?;
         if s.cfg.supervisor.publish.enabled {
             release = Some(publish::Tool::bind(&tx, &s.config_path, &q.text)?);
         }
@@ -145,54 +149,138 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
         (prompt, codex::Mode::Chat, 120)
     };
     let repo = &s.cfg.repositories[0];
+    // The poller marks this exact turn. Never use the process-wide STOP
+    // flag for an operator's /close, or cancel a subsequent queued message.
+    let checked = std::sync::Mutex::new(None::<(std::time::Instant, bool)>);
+    let cancelled = || {
+        if STOP.load(Ordering::Relaxed) {
+            return true;
+        }
+        let Some(progress) = progress_id else {
+            return false;
+        };
+        let mut prev = checked.lock().unwrap();
+        if let Some((at, stopped)) = *prev {
+            if stopped || at.elapsed() < Duration::from_millis(200) {
+                return stopped;
+            }
+        }
+        let stopped =
+            s.db.conn()
+                .and_then(|db| {
+                    Ok(db.query_row(
+                        "SELECT stopping FROM supervisor_live_sessions WHERE progress=?",
+                        [progress],
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })
+                .unwrap_or(true);
+        *prev = Some((std::time::Instant::now(), stopped));
+        stopped
+    };
     let answer = codex::turn(
-        &s.cfg,
+        s,
         repo,
         std::path::Path::new(&repo.path),
         prior.as_deref(),
         &prompt,
         mode,
         timeout,
-        &|| STOP.load(Ordering::Relaxed),
+        &cancelled,
         progress_id.map(|id| codex::DirectTurn {
+            bot: q.bot,
+            owner: q.owner,
             release: release.as_ref(),
             progress: progress::Observer::new(&db, id),
             image: q.image.as_deref(),
         }),
+        None,
     );
     if STOP.load(Ordering::Relaxed) {
         return Ok(false);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let reply = match answer {
-        Ok(turn) => {
-            if prior.is_none() {
-                tx.execute(
-                    "INSERT INTO supervisor_chats(bot,owner,thread) VALUES(?,?,?)",
-                    params![q.bot, q.owner, turn.session],
-                )?;
+    let stopped = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supervisor_live_sessions WHERE progress=? AND stopping=1)",
+        [progress_id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let preview: Option<(String, String, bool)> = if release.is_some() && answer.is_ok() && !stopped
+    {
+        tx.query_row(
+            "SELECT p.code,p.description,r.expires>unixepoch()
+            FROM supervisor_release_context c JOIN supervisor_release_previews p USING(nonce)
+            JOIN supervisor_publications r USING(code)
+            WHERE r.bot=? AND r.owner=? AND r.status='pending'",
+            params![q.bot, q.owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let reply = if stopped {
+        // A first turn can be interrupted before the normal thread binding.
+        tx.execute("INSERT OR IGNORE INTO supervisor_chats(bot,owner,thread)
+            SELECT bot,owner,thread FROM supervisor_live_sessions WHERE progress=? AND thread IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM mission_sessions m WHERE m.thread=supervisor_live_sessions.thread)",
+            [progress_id])?;
+        "Telegram Main 本轮已停止。已保留会话和现有改动，未回滚。".to_owned()
+    } else {
+        match answer {
+            Ok(turn) => {
+                if prior.is_none() {
+                    tx.execute(
+                        "INSERT INTO supervisor_chats(bot,owner,thread) VALUES(?,?,?)",
+                        params![q.bot, q.owner, turn.session],
+                    )?;
+                }
+                control::redact(&turn.text)
             }
-            control::redact(&turn.text)
-        }
-        Err(err) => {
-            eprintln!(
-                "Codex conversation failed: {}",
-                control::redact(&err.to_string())
-            );
-            if err.to_string().contains("timed out") {
-                "Codex 会话超时，未自动重试。请先检查已执行的操作。".into()
-            } else {
-                "Codex 未返回有效答复。请检查本地 supervise.log；未切换会话或自动重试。".into()
+            Err(err) => {
+                eprintln!(
+                    "Codex conversation failed: {}",
+                    control::redact(&err.to_string())
+                );
+                if err.to_string().contains("timed out") {
+                    "Codex 会话超时，未自动重试。请先检查已执行的操作。".into()
+                } else {
+                    "Codex 未返回有效答复。请检查本地 supervise.log；未切换会话或自动重试。".into()
+                }
             }
         }
     };
-    for part in telegram_parts(&reply) {
-        tx.execute(
-            "INSERT INTO mission_notices(bot,owner,message) VALUES(?,?,?)",
-            params![q.bot, q.owner, part],
-        )?;
+    let enqueue = |body: &str, code: Option<&str>| -> Result<()> {
+        let mut parts = telegram_parts(body).into_iter().peekable();
+        while let Some(part) = parts.next() {
+            tx.execute(
+                "INSERT INTO mission_notices(bot,owner,message) VALUES(?,?,?)",
+                params![q.bot, q.owner, part],
+            )?;
+            if let Some(code) = code {
+                tx.execute(
+                    "INSERT INTO supervisor_release_prompts(notice,code,last_part) VALUES(?,?,?)",
+                    params![tx.last_insert_rowid(), code, parts.peek().is_none()],
+                )?;
+            }
+        }
+        Ok(())
+    };
+    if preview.is_none() || reply.trim() != "PREVIEW_READY" {
+        enqueue(&reply, None)?;
+    }
+    if let Some((code, text, valid)) = preview {
+        if valid {
+            enqueue(&text, Some(&code))?
+        } else {
+            enqueue("发布预览已过期，未执行。请重新申请预览。", None)?
+        }
     }
     if let Some(id) = progress_id {
+        tx.execute(
+            "DELETE FROM supervisor_live_sessions WHERE progress=?",
+            [id],
+        )?;
         tx.execute(
             "UPDATE supervisor_progress SET final_notice=?,next_at=0 WHERE id=?",
             params![tx.last_insert_rowid(), id],

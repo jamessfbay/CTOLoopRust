@@ -7,11 +7,22 @@ enabled = true
 
 [supervisor]
 enabled = true
-# Single trusted operator only. All private texts, including /commands, go to the
+# Private texts except /cancel, /sessions and /close go to the
 # same Codex Main Session. Grants local edits in the first checkout.
 direct_master = false
+# Optional Codex App Server transport: use with direct_master, and with
+# github_status when GitHub intake is enabled. See docs/SUPERVISOR.md.
+native_codex = false
+# Independent Issue Main slots (1-32); private chat has its own slot.
+max_concurrent_issues = 5
+# In native mode this also governs Issue turns. Only use trusted checkouts.
+direct_write_all_repositories = false
 # Opt in to [task] / agent:ready Issues from jamessfbay (one Telegram owner only).
 github_intake = false
+github_status = false
+# With both switches on: accept ordinary owner Issues starting at this number.
+# github_auto_from = 42
+github_attachments = false
 max_projects = 3
 max_workers_per_project = 6
 round_timeout_seconds = 7200
@@ -33,6 +44,7 @@ round_timeout_seconds = 7200
 # "128" = "01930000-0000-7000-8000-000000000001"
 
 [telegram]
+issue_poll_seconds = 10
 # Required. Empty deliberately prevents startup. Use your numeric Telegram user ID.
 allowed_user_ids = []
 allow_issue_writes = true

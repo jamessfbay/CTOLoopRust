@@ -14,9 +14,20 @@ fn stage_name(stage: &str) -> &'static str {
         "agent:blocked" => "执行受阻",
         "agent:review" => "待复核",
         "agent:done" => "已完成",
+        "agent:manual-done" => "GitHub 标记完成（非自动验收）",
         "agent:stopped" => "已停止",
         _ => "未派工",
     }
+}
+
+// A retry can start while the previous result is still waiting for delivery.
+// Never reuse a message already tied to an earlier result.
+fn progress_id(tx: &Transaction<'_>, bot: i64, owner: i64, issue: i64) -> Result<Option<i64>> {
+    Ok(tx.query_row(
+        "SELECT p.id FROM supervisor_progress p JOIN supervisor_issue_progress i ON i.progress_id=p.id
+         WHERE p.bot=? AND p.owner=? AND i.issue=? AND p.final_notice IS NULL",
+        params![bot,owner,issue], |r| r.get(0)
+    ).optional()?)
 }
 
 pub(super) fn observe(
@@ -47,6 +58,16 @@ pub(super) fn observe(
         .map(|id| status::project(tx, id))
         .transpose()?
         .unwrap_or("");
+    // A stop request invalidates the lease before the child has exited.
+    if stage == "agent:stopped"
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mission_turns WHERE mission=? AND state='running')",
+            [mission],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(());
+    }
     if previous
         .as_ref()
         .is_some_and(|(s, a)| s == state && a == stage)
@@ -61,6 +82,7 @@ pub(super) fn observe(
     }
 
     let event = match &previous {
+        _ if stage == "agent:manual-done" => "Issue 已标记完成",
         None if state == "closed" => "新增 Issue · 已关闭",
         None => "新增 Issue",
         Some((s, _)) if s != state && state == "closed" => "Issue 已关闭",
@@ -70,6 +92,37 @@ pub(super) fn observe(
     };
     let title = redact(row["title"].as_str().unwrap_or(""));
     let title = clip(&title.split_whitespace().collect::<Vec<_>>().join(" "), 120);
+    let progress = progress_id(tx, bot, owner, n)?;
+    if state == "open" && matches!(stage, "" | "agent:ready" | "agent:working" | "agent:paused") {
+        let id = match progress {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE supervisor_progress SET stage=?,next_at=0 WHERE id=?",
+                    params![stage_name(stage), id],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO supervisor_progress(bot,owner,stage,next_at) VALUES(?,?,?,0)",
+                    params![bot, owner, stage_name(stage)],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let label = match stage {
+            "" => event,
+            "agent:paused" => "已暂停 · 在 Issue 评论 /resume 恢复",
+            _ => stage_name(stage),
+        };
+        tx.execute(
+            "INSERT INTO supervisor_issue_progress(progress_id,issue,title,stage,expires_at)
+             VALUES(?,?,?,?,CASE WHEN ? THEN unixepoch()+60 END)
+             ON CONFLICT(progress_id) DO UPDATE SET title=excluded.title,stage=excluded.stage,expires_at=excluded.expires_at",
+            params![id,n,format!("PERFIT-DEV #{n} · {label}\n{title}"),stage,matches!(stage, "" | "agent:paused")]
+        )?;
+        return Ok(());
+    }
     let mut text = format!("PERFIT-DEV #{n} · {event}\n{title}");
     if !stage.is_empty() {
         text.push('\n');
@@ -84,11 +137,23 @@ pub(super) fn observe(
         if state == "open" {
             text.push_str(match stage {
                 "agent:blocked" => "\n排查后在 Issue 评论 /retry 重试。",
-                "agent:paused" => "\n在 Issue 评论 /resume 恢复。",
-                "agent:review" => "\n已达到轮数上限，目标尚未完成。评论 /continue 可追加一轮。",
+                "agent:review" => "\n已返回结果，待核验。评论 /continue 可追加一轮。",
                 "agent:done" => "\n本地验收完成，不代表已发布。",
                 _ => "",
             });
+        }
+    }
+    if matches!(stage, "agent:done" | "agent:review" | "agent:blocked") {
+        let report: Option<String> = tx
+            .query_row(
+                "SELECT r.report FROM mission_rounds r JOIN missions m ON m.id=r.mission
+             WHERE r.mission=? AND r.attempt=m.attempt AND r.published=1",
+                [mission],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some((_, result)) = report.as_deref().and_then(|s| s.rsplit_once("\nSummary: ")) {
+            text.push_str(&format!("\n\n结果：{}", clip(&redact(result), 1100)));
         }
     }
     text.push_str(&format!("\nhttps://github.com/{REPOSITORY}/issues/{n}"));
@@ -97,6 +162,12 @@ pub(super) fn observe(
         "INSERT INTO mission_notices(bot,owner,message) VALUES(?,?,?)",
         params![bot, owner, text],
     )?;
+    if let Some(id) = progress {
+        tx.execute(
+            "UPDATE supervisor_progress SET final_notice=?,next_at=0 WHERE id=?",
+            params![tx.last_insert_rowid(), id],
+        )?;
+    }
     Ok(())
 }
 
@@ -128,6 +199,52 @@ impl Inbox {
             observe(&tx, bot, owner, row, initialized)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_while_blocked_result_is_pending_does_not_reuse_its_message() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        let tx = db.transaction()?;
+        let row = serde_json::json!({
+            "number": 21, "state": "open", "title": "fix",
+            "html_url": format!("https://github.com/{REPOSITORY}/issues/21")
+        });
+        tx.execute(
+            "INSERT INTO missions(bot,owner,issue,goal,state,target,updated,creation_key)
+                    VALUES(1,2,21,'fix','running',1,'','a')",
+            [],
+        )?;
+        observe(&tx, 1, 2, &row, true)?;
+        let first = progress_id(&tx, 1, 2, 21)?.unwrap();
+        tx.execute(
+            "UPDATE supervisor_progress SET message_id=777 WHERE id=?",
+            [first],
+        )?;
+        tx.execute("UPDATE missions SET state='blocked' WHERE issue=21", [])?;
+        observe(&tx, 1, 2, &row, true)?;
+        assert_eq!(progress_id(&tx, 1, 2, 21)?, None);
+        tx.execute("UPDATE missions SET state='queued' WHERE issue=21", [])?;
+        observe(&tx, 1, 2, &row, true)?;
+        let second = progress_id(&tx, 1, 2, 21)?.unwrap();
+        assert_ne!(first, second);
+        tx.execute("UPDATE missions SET state='running' WHERE issue=21", [])?;
+        observe(&tx, 1, 2, &row, true)?;
+        assert_eq!(progress_id(&tx, 1, 2, 21)?, Some(second));
+        assert!(tx.query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM supervisor_progress p JOIN mission_notices n ON n.id=p.final_notice
+            WHERE p.id=? AND p.message_id=777 AND n.sent_id IS NULL)",
+            [first],
+            |r| r.get::<_, bool>(0)
+        )?);
+        assert!(tx.query_row("SELECT message_id IS NULL AND final_notice IS NULL FROM supervisor_progress WHERE id=?", [second], |r| r.get::<_,bool>(0))?);
         Ok(())
     }
 }

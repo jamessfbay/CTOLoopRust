@@ -4,6 +4,8 @@ The offline runner proposes changes to the algorithm that generates six
 search rules. It keeps the original if a comparison fails. It does not
 modify the NOX runtime or publish releases.
 
+See the separate [company and product status study](VENTURE_STUDY.md) for the four-source Rust evaluation.
+
 ## Measured outcome
 
 UCI Bike Sharing, 350 previously studied days. A hit is one chosen hour

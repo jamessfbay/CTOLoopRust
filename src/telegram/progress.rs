@@ -15,6 +15,12 @@ impl Bot<'_> {
         }
         let db = self.service.db.conn()?;
         let now = Utc::now().timestamp();
+        // Passive and paused Issues do not have a running task to conclude them.
+        db.execute(
+            "UPDATE supervisor_progress SET final_notice=0,next_at=0 WHERE bot=? AND final_notice IS NULL
+             AND id IN (SELECT progress_id FROM supervisor_issue_progress WHERE expires_at<=?)",
+            params![self.id,now],
+        )?;
         // Only the poller removes rows, including turns that finished before
         // the first poll. A send in flight can still attach its message ID.
         db.execute(
@@ -22,28 +28,39 @@ impl Bot<'_> {
             [self.id],
         )?;
         let mut stmt = db.prepare(
-            "SELECT id,owner,message_id,final_notice IS NOT NULL,started,stage,operations
-             FROM supervisor_progress p WHERE bot=? AND next_at<=?
+            "SELECT p.id,p.owner,p.message_id,p.final_notice IS NOT NULL,p.started,p.stage,p.operations,i.title,i.stage,c.body
+             FROM supervisor_progress p LEFT JOIN supervisor_issue_progress i ON i.progress_id=p.id
+             LEFT JOIN supervisor_commentary c ON c.progress_id=p.id
+             WHERE p.bot=? AND p.next_at<=?
              AND (final_notice IS NULL OR NOT EXISTS (
                SELECT 1 FROM mission_notices n WHERE n.bot=p.bot AND n.owner=p.owner
                AND n.mission IS NULL AND n.id<=p.final_notice AND n.sent_id IS NULL))
-             ORDER BY id LIMIT 8",
+             ORDER BY p.next_at,p.id LIMIT 8",
         )?;
         let statuses = stmt
             .query_map(params![self.id, now], |r| {
                 let elapsed = (now - r.get::<_, i64>(4)?).max(0);
                 let stage: String = r.get(5)?;
                 let operations: i64 = r.get(6)?;
+                let issue: Option<String> = r.get(7)?;
+                let time = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
+                let mut text = match issue {
+                    Some(title) if r.get::<_, String>(8)? == "agent:working" => {
+                        format!("{title}\n{stage} · 已处理 {operations} 项操作 · {time}")
+                    }
+                    Some(title) => format!("{title}\n{time}"),
+                    None => format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作"),
+                };
+                if let Some(body) = r.get::<_, Option<String>>(9)? {
+                    text.push_str("\n\n");
+                    text.push_str(&body);
+                }
                 Ok(Status {
                     id: r.get(0)?,
                     owner: r.get(1)?,
                     message: r.get(2)?,
                     finished: r.get(3)?,
-                    text: format!(
-                        "Codex 运行中 · {:02}:{:02}\n{stage} · 已处理 {operations} 项操作",
-                        elapsed / 60,
-                        elapsed % 60
-                    ),
+                    text,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -88,6 +105,7 @@ impl Bot<'_> {
                 return Ok(None);
             }
             data["text"] = json!(status.text);
+            data["link_preview_options"] = json!({"is_disabled":true});
             self.api.request("editMessageText", data, 6)?;
             return Ok(Some(mid));
         }
@@ -95,6 +113,7 @@ impl Bot<'_> {
             return Ok(None);
         }
         data["text"] = json!(status.text);
+        data["link_preview_options"] = json!({"is_disabled":true});
         data["disable_notification"] = json!(true);
         let result = self.api.request("sendMessage", data, 6)?;
         Ok(Some(

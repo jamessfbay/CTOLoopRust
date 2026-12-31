@@ -10,11 +10,13 @@ const TOKEN: &str = "CTOLOOP_CONTROL_GITHUB_TOKEN";
 const PAGE_SIZE: u64 = 100;
 const RECENT: u64 = 10;
 const GOAL_CHARS: usize = 4096;
+pub(super) mod attachments;
 mod notifications;
 pub(super) mod status;
 
 struct Control<'a> {
     gh: &'a str,
+    auto_from: Option<i64>,
 }
 
 impl<'a> Control<'a> {
@@ -25,6 +27,7 @@ impl<'a> Control<'a> {
             .context("no configured repository")?;
         let client = Self {
             gh: &repo.github.gh_executable,
+            auto_from: cfg.supervisor.github_auto_from,
         };
         let meta = client.request(
             &[
@@ -210,8 +213,11 @@ fn trusted(author: &Value, viewer: u64) -> bool {
             .is_some_and(|login| login.eq_ignore_ascii_case("jamessfbay"))
 }
 
-fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
-    if row.get("pull_request").is_some() || row["state"] != "open" || !trusted(&row["user"], viewer)
+fn submission(row: &Value, viewer: u64, auto_from: Option<i64>) -> Result<Option<(i64, String)>> {
+    if row.get("pull_request").is_some()
+        || row["state"] != "open"
+        || !trusted(&row["user"], viewer)
+        || status::has_label(row, "discussion")
     {
         return Ok(None);
     }
@@ -226,10 +232,7 @@ fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
         .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
     {
         title[prefix.len()..].trim()
-    } else if row["labels"]
-        .as_array()
-        .is_some_and(|labels| labels.iter().any(|label| label["name"] == "agent:ready"))
-    {
+    } else if status::has_label(row, "agent:ready") || auto_from.is_some_and(|first| n >= first) {
         title.trim()
     } else {
         return Ok(None);
@@ -251,6 +254,7 @@ fn submission(row: &Value, viewer: u64) -> Result<Option<(i64, String)>> {
 
 pub(super) struct Inbox {
     viewer: u64,
+    auto_from: Option<i64>,
     rows: BTreeMap<i64, Value>,
 }
 
@@ -280,6 +284,7 @@ pub(super) fn inbox(cfg: &Config) -> Result<Inbox> {
         if rows.len() < PAGE_SIZE as usize {
             return Ok(Inbox {
                 viewer,
+                auto_from: client.auto_from,
                 rows: found,
             });
         }
@@ -292,7 +297,7 @@ impl Inbox {
         self.rows
             .values()
             .filter(|row| !status::already_managed(row))
-            .filter_map(|row| submission(row, self.viewer).transpose())
+            .filter_map(|row| submission(row, self.viewer, self.auto_from).transpose())
             .collect()
     }
 }
@@ -304,15 +309,27 @@ pub(super) fn submissions(cfg: &Config) -> Result<Vec<(i64, String)>> {
 pub(super) fn verify_submission(cfg: &Config, n: i64, goal: &str) -> Result<()> {
     let client = Control::checked(cfg)?;
     let viewer = client.viewer()?;
-    let mut issue = client.issue(n)?;
-    if cfg.supervisor.github_status && status::has_label(&issue, "agent:working") {
-        // The status projection consumes the ready label on claim.
-        issue["labels"] = json!([{"name":"agent:ready"}]);
-    }
+    let issue = client.issue(n)?;
+    let allowed = if cfg.supervisor.github_status && status::has_label(&issue, "agent:working") {
+        Some(n)
+    } else {
+        client.auto_from
+    };
     ensure!(
-        submission(&issue, viewer)?.is_some_and(|(_, current)| current == goal),
+        submission(&issue, viewer, allowed)?.is_some_and(|(_, current)| current == goal),
         "control submission changed or no longer eligible"
     );
+    if cfg.supervisor.github_attachments {
+        let full = format!(
+            "{}\n{}",
+            issue["title"].as_str().unwrap_or_default(),
+            body(&issue)?
+        );
+        ensure!(
+            attachments::links(&full)? == attachments::links(goal)?,
+            "attachment list changed, redacted or truncated"
+        );
+    }
     Ok(())
 }
 
@@ -501,18 +518,18 @@ esac
         ] {
             let mut row = task(42);
             *row.pointer_mut(path).unwrap() = value;
-            assert!(submission(&row, 7)?.is_none(), "{path}");
+            assert!(submission(&row, 7, None)?.is_none(), "{path}");
         }
         let mut pr = task(42);
         pr["pull_request"] = json!({});
-        assert!(submission(&pr, 7)?.is_none());
+        assert!(submission(&pr, 7, None)?.is_none());
         let mut empty = task(42);
         empty["title"] = json!("[task]  ");
         empty["body"] = Value::Null;
-        assert!(submission(&empty, 7)?.is_none());
+        assert!(submission(&empty, 7, None)?.is_none());
         empty["body"] = json!("\u{2603}".repeat(GOAL_CHARS + 1));
         assert_eq!(
-            submission(&empty, 7)?.unwrap().1.chars().count(),
+            submission(&empty, 7, None)?.unwrap().1.chars().count(),
             GOAL_CHARS
         );
         Ok(())

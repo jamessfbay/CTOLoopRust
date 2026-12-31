@@ -163,7 +163,7 @@ impl Fixture {
 }
 
 const FIRST: &str =
-    "master start\nproject start\nworker ephemeral\nvalidation\nreview ephemeral\nhandoff resume\n";
+    "master start\nproject start\nworker start\nvalidation\nreview start\nhandoff resume\n";
 
 #[test]
 fn launcher_loads_only_the_bot_token_without_sourcing_the_runtime_file() -> Result<()> {
@@ -207,6 +207,17 @@ fn example_config_requires_an_operator_and_accepts_local_settings() -> Result<()
     let configured = sample.replace("allowed_user_ids = []", "allowed_user_ids = [111]");
     let cfg = Config::parse(&configured, root.path())?;
     assert!(cfg.supervisor.enabled && cfg.workflow.governed());
+    assert_eq!(cfg.supervisor.max_concurrent_issues, 5);
+    for n in [0, 1, 2, 32, 33] {
+        let parsed = Config::parse(
+            &configured.replace(
+                "max_concurrent_issues = 5",
+                &format!("max_concurrent_issues = {n}"),
+            ),
+            root.path(),
+        );
+        assert_eq!(parsed.is_ok(), (1..=32).contains(&n));
+    }
     assert!(Config::parse(
         &configured.replace("per_project = 6", "per_project = 7"),
         root.path()
@@ -224,7 +235,7 @@ fn telegram_task_runs_one_round_per_invocation_and_reuses_master() -> Result<()>
     f.round(&db, 2, "done")?;
     assert_eq!(
         fs::read_to_string(f.at("calls"))?,
-        format!("{FIRST}{}", FIRST.replace("start", "resume"))
+        format!("{FIRST}{}", FIRST.replacen("start", "resume", 2))
     );
     assert_eq!(fs::read_to_string(f.at("repo/result"))?, "baseline\n");
     assert_eq!(
@@ -254,6 +265,104 @@ fn telegram_task_runs_one_round_per_invocation_and_reuses_master() -> Result<()>
 }
 
 #[test]
+fn issue_worker_logs_live_events_without_raw_content_and_keeps_rounds() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = f.ingest()?;
+    let dir = f.at("logs/issues/52");
+    let worker = dir.join("repo-worker-1.jsonl");
+    fs::write(f.at("worker-progress"), "")?;
+    std::thread::scope(|scope| -> Result<()> {
+        let run = scope.spawn(|| f.once("supervise"));
+        for _ in 0..100 {
+            let trace = fs::read_to_string(&worker).unwrap_or_default();
+            if trace.contains("运行测试") {
+                assert!(!trace.contains("turn.completed"));
+                assert!(fs::read_to_string(dir.join("timeline.log"))?.contains("运行测试"));
+                fs::write(f.at("finish"), "")?;
+                fs::write(f.at("next-step"), "")?;
+                return run.join().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("no live issue progress")
+    })?;
+    f.round(&db, 2, "done")?;
+    assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        let text = fs::read_to_string(&path)?;
+        for raw in ["DO_NOT_LEAK", "fixed result", "fix it", "fixture-control"] {
+            assert!(!text.contains(raw));
+        }
+    }
+    let events = fs::read_to_string(&worker)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<Vec<Value>>>()?;
+    for round in [1, 2] {
+        let count = |kind: &str| {
+            events
+                .iter()
+                .filter(|e| e["round"] == round && e["event"] == kind)
+                .count()
+        };
+        assert_eq!(count("turn.completed"), 1);
+        assert_eq!(count("step.returned"), 1);
+        assert_eq!(count("item.started"), 2);
+    }
+    assert!(events.iter().any(|e| e["details"]["input_tokens"] == 9));
+    assert!(fs::read_to_string(dir.join("summary.md"))?.contains("Verified rounds: 2/2"));
+    let timeline = fs::read_to_string(dir.join("timeline.log"))?;
+    assert!(timeline.contains("repo Worker 1 · 运行测试 · C1"));
+    assert!(timeline.contains("独立复核通过"));
+    assert!(timeline.contains("Token 输入 9"));
+    assert!(timeline.contains("验收检查 1 · 返回 · exit=0"));
+    f.once("supervise")?;
+    assert_eq!(fs::read_to_string(dir.join("timeline.log"))?, timeline);
+    Ok(())
+}
+
+#[test]
+fn issue_history_backfills_once_and_unsafe_log_paths_do_not_block_work() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = f.ingest()?;
+    let other = tempfile::tempdir()?;
+    std::os::unix::fs::symlink(other.path(), f.at("logs"))?;
+    fs::write(f.at("fail-check"), "")?;
+    f.round(&db, 0, "blocked")?;
+    assert_eq!(fs::read_dir(other.path())?.count(), 0);
+    fs::remove_file(f.at("logs"))?;
+    f.once("supervise")?;
+    let dir = f.at("logs/issues/52");
+    let verify = fs::read_to_string(dir.join("repo-verify.jsonl"))?;
+    assert!(verify.contains("history.snapshot") && verify.contains("failed"));
+    let timeline = fs::read_to_string(dir.join("timeline.log"))?;
+    f.once("supervise")?;
+    assert_eq!(fs::read_to_string(dir.join("timeline.log"))?, timeline);
+    Ok(())
+}
+
+#[test]
+fn issue_restart_marks_an_interrupted_worker_once() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = f.ingest()?;
+    f.round(&db, 1, "queued")?;
+    let writable = Connection::open(f.at("state/runs.sqlite3"))?;
+    writable.execute("UPDATE missions SET state='running' WHERE issue=52", [])?;
+    writable.execute(
+        "UPDATE mission_turns SET state='running',finished=NULL WHERE role='worker:org/repo:1'",
+        [],
+    )?;
+    f.once("supervise")?;
+    f.once("supervise")?;
+    let worker = fs::read_to_string(f.at("logs/issues/52/repo-worker-1.jsonl"))?;
+    assert_eq!(worker.matches("supervisor_restart").count(), 1);
+    assert_eq!(fs::read_to_string(f.at("calls"))?, FIRST);
+    Ok(())
+}
+
+#[test]
 fn failed_master_resume_blocks_without_replacing_the_thread() -> Result<()> {
     let f = Fixture::new()?;
     let db = f.ingest()?;
@@ -274,9 +383,12 @@ fn failed_validation_blocks_despite_positive_handoff() -> Result<()> {
     let db = f.ingest()?;
     fs::write(f.at("fail-check"), "")?;
     f.round(&db, 0, "blocked")?;
+    assert!(
+        fs::read_to_string(f.at("logs/issues/52/repo-verify.jsonl"))?.contains("validation_failed")
+    );
     assert_eq!(
         fs::read_to_string(f.at("calls"))?,
-        "master start\nproject start\nworker ephemeral\nvalidation\nhandoff resume\n"
+        "master start\nproject start\nworker start\nvalidation\nhandoff resume\n"
     );
     Ok(())
 }
@@ -393,7 +505,7 @@ fn chat_and_issue_resume_separate_master_threads() -> Result<()> {
         fs::read_to_string(f.at("calls"))?,
         format!(
             "direct start\n{FIRST}direct resume\n{}",
-            FIRST.replace("start", "resume")
+            FIRST.replacen("start", "resume", 2)
         )
     );
     assert_eq!(
@@ -453,15 +565,417 @@ fn conversation_uses_a_private_read_only_thread_without_dispatch() -> Result<()>
 }
 
 #[test]
+fn native_pool_keeps_intake_and_chat_alive_while_five_issues_share_checkouts() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::create_dir_all(f.at("second/.git"))?;
+    let config=CONFIG.replace("enabled = true","enabled = true\ndirect_master = true\nnative_codex = true\ndirect_write_all_repositories = true\ngithub_intake = true\ngithub_status = true")
+        .replace("[telegram]","[telegram]\nissue_poll_seconds = 10")
+        .replace("path = \"repo\"",&format!("path = \"{}\"",f.at("repo").canonicalize()?.display()));
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{config}
+[[repositories]]
+repository="org/second"
+path="{}"
+worktree_root="work2"
+[[repositories.validation]]
+name="tests"
+argv=["check","tests"]
+"#,
+            f.at("second").canonicalize()?.display()
+        ),
+    )?;
+    fs::write(f.at("pool"), "")?;
+    fs::write(f.at("bin/gh"), include_str!("fixtures/gh-pool"))?;
+    fs::write(f.at("bin/codex"), include_str!("fixtures/codex-app"))?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let mut process = f
+        .command(env!("CARGO_BIN_EXE_ctoloop"))?
+        .args(["--config", "config.toml", "supervise"])
+        .env("CTOLOOP_CONTROL_GITHUB_TOKEN", "fixture-control")
+        .spawn()?;
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let wait = |what: &str, condition: &dyn Fn() -> bool| -> Result<()> {
+        for _ in 0..400 {
+            if condition() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("timeout: {what}")
+    };
+    let result = (|| -> Result<()> {
+        wait("five sessions", &|| {
+            (1..=5).all(|n| f.at(&format!("started-{n}")).exists())
+        })?;
+        wait("different write roots", &|| {
+            f.at("granted-3").exists() && (f.at("granted-1").exists() || f.at("granted-2").exists())
+        })?;
+        fs::write(f.at("extra"), "")?;
+        db.execute(
+            "INSERT INTO supervisor_questions(bot,owner,question) VALUES(901,111,'chat')",
+            [],
+        )?;
+        wait("independent Telegram reply", &|| {
+            count("SELECT count(*) FROM mission_notices WHERE message='pool answer chat'") == 1
+        })?;
+        wait("polling at capacity", &|| {
+            count("SELECT count(*) FROM missions WHERE state='queued' AND issue=6") == 1
+        })?;
+        anyhow::ensure!(
+            count("SELECT count(*) FROM missions WHERE state='running'") == 5
+                && !f.at("started-6").exists()
+        );
+        let (holder, other) = if f.at("granted-1").exists() {
+            (1, 2)
+        } else {
+            (2, 1)
+        };
+        anyhow::ensure!(!f.at(&format!("granted-{other}")).exists());
+        db.execute(
+            "UPDATE missions SET state='stopped', revision=revision+1 WHERE issue=?",
+            [holder],
+        )?;
+        wait("write lease released on stop", &|| {
+            f.at(&format!("granted-{other}")).exists()
+        })?;
+        wait("slot reused", &|| f.at("started-6").exists())?;
+        fs::write(f.at("finish-all"), "")?;
+        wait("independent handoffs", &|| {
+            count("SELECT count(*) FROM missions WHERE state='done'") == 5
+        })?;
+        anyhow::ensure!(count("SELECT count(*) FROM mission_turns") == 6);
+        Ok(())
+    })();
+    let _ = fs::write(f.at("finish-all"), "");
+    unsafe {
+        libc::kill(process.id() as i32, libc::SIGTERM);
+    }
+    process.wait()?;
+    result
+}
+
+#[test]
+#[ignore = "requires CTOLOOP_TEST_CODEX and six real Codex turns; GitHub and Telegram are local fixtures"]
+fn live_native_pool() -> Result<()> {
+    let f = Fixture::new()?;
+    let cfg=CONFIG.replace("enabled = true","enabled = true\ndirect_master = true\nnative_codex = true\ngithub_intake = true\ngithub_status = true")
+        .replace("path = \"repo\"",&format!("path = \"{}\"",f.at("repo").canonicalize()?.display()));
+    fs::write(f.at("config.toml"),format!("{cfg}\n[codex]\nexecutable = \"{}\"\nmodel = \"gpt-6.3-astra\"\nreasoning_effort = \"high\"\ntimeout_seconds = 120\n",env::var("CTOLOOP_TEST_CODEX")?))?;
+    fs::write(f.at("live"), "")?;
+    fs::write(f.at("bin/gh"), include_str!("fixtures/gh-pool"))?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let mut child = f
+        .command(env!("CARGO_BIN_EXE_ctoloop"))?
+        .args(["--config", "config.toml", "supervise"])
+        .env("CTOLOOP_CONTROL_GITHUB_TOKEN", "fixture-control")
+        .env(
+            "CODEX_HOME",
+            env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap()).join(".codex")),
+        )
+        .spawn()?;
+    let result = (|| -> Result<()> {
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+        let mut asked = false;
+        let mut overlap = false;
+        for _ in 0..800 {
+            let active = count("SELECT count(*) FROM mission_turns WHERE state='running'")?;
+            if active == 5 && !asked {
+                asked = true;
+                db.execute("INSERT INTO supervisor_questions(bot,owner,question) VALUES(901,111,'Reply exactly CHAT_OK without tools.')",[])?;
+            }
+            overlap |= active == 5 && count("SELECT count(*) FROM supervisor_active_turn")? == 1;
+            if count("SELECT count(*) FROM missions WHERE state='done'")? == 5
+                && count("SELECT count(*) FROM supervisor_chats")? == 1
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        anyhow::ensure!(overlap, "No six-way overlap observed");
+        anyhow::ensure!(count("SELECT count(*) FROM (SELECT thread FROM mission_sessions UNION SELECT thread FROM supervisor_chats)")?==6);
+        anyhow::ensure!(
+            count("SELECT count(*) FROM mission_notices WHERE message='CHAT_OK'")? == 1
+        );
+        anyhow::ensure!(
+            count("SELECT count(*) FROM missions WHERE state='done' AND last LIKE '%baseline%'")?
+                == 5
+        );
+        for i in [1, 2] {
+            anyhow::ensure!(
+                fs::read_to_string(f.at(&format!("repo/proof-{i}.txt")))?.trim() == "baseline"
+            );
+        }
+        Ok(())
+    })();
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    child.wait()?;
+    result
+}
+
+#[test]
+fn native_approval_is_single_use_bound_to_operator_message_and_turn() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ndirect_master = true\nnative_codex = true",
+        ),
+    )?;
+    fs::write(f.at("bin/codex"), include_str!("fixtures/codex-app"))?;
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([{"update_id":1,"message":{
+        "message_id":1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"check"}}])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    std::thread::scope(|scope| -> Result<()> {
+        let run = scope.spawn(|| f.once("supervise"));
+        for _ in 0..100 {
+            if db.query_row("SELECT count(*) FROM supervisor_approvals", [], |r| {
+                r.get::<_, i64>(0)
+            })? == 1
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        f.once("telegram")?;
+        let sent: Value = serde_json::from_str(
+            fs::read_to_string(f.at("telegram-sent"))?
+                .lines()
+                .next()
+                .unwrap(),
+        )?;
+        assert!(sent["text"]
+            .as_str()
+            .unwrap()
+            .contains("curl -I https://example.org"));
+        let buttons = &sent["reply_markup"]["inline_keyboard"][0];
+        let click = |id: i64, user: i64, mid: i64, index: usize| {
+            json!({"update_id":id,"callback_query":{
+                "id":id.to_string(),"from":{"id":user,"is_bot":false},"data":buttons[index]["callback_data"],
+                "message":{"message_id":mid,"from":{"id":901},"chat":{"type":"private","id":user}}
+            }})
+        };
+        fs::write(
+            f.at("telegram-inbox"),
+            json!([
+                click(2, 112, 1, 1),
+                click(3, 111, 9, 1),
+                click(4, 111, 1, 0),
+                click(5, 111, 1, 1)
+            ])
+            .to_string(),
+        )?;
+        f.once("telegram")?;
+        run.join().unwrap()
+    })?;
+    f.once("telegram")?;
+    let answers = fs::read_to_string(f.at("telegram-answers"))?;
+    assert_eq!(answers.matches("已允许本次请求").count(), 1);
+    assert!(!answers.contains("已拒绝"));
+    let deleted = fs::read_to_string(f.at("telegram-deleted"))?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(
+        deleted
+            .iter()
+            .filter(|v| v["message_id"] != 707)
+            .collect::<Vec<_>>(),
+        vec![&json!({"chat_id":111,"message_id":1})]
+    );
+    assert_eq!(f.messages()?.last().unwrap(), "permission test complete");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_approvals", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn declined_permission_deletes_only_the_bound_prompt() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ndirect_master = true\nnative_codex = true",
+        ),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO mission_notices(id,bot,owner,message,sent_id) VALUES
+        (1,901,111,'prompt',83),(2,901,111,'final result',84);
+        INSERT INTO supervisor_approvals(notice,nonce,deadline) VALUES(1,'test',unixepoch()+300);",
+    )?;
+    let click = |id: i64, mid: i64| {
+        json!({"update_id":id,"callback_query":{
+            "id":id.to_string(),"from":{"id":111,"is_bot":false},"data":"permit:n:test",
+            "message":{"message_id":mid,"from":{"id":901},"chat":{"type":"private","id":111}}
+        }})
+    };
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([click(1, 84), click(2, 83), click(3, 83)]).to_string(),
+    )?;
+    f.once("telegram")?;
+    assert!(
+        !db.query_row("SELECT answer FROM supervisor_approvals", [], |r| r
+            .get::<_, bool>(0))?
+    );
+    let deleted: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-deleted"))?)?;
+    assert_eq!(deleted, json!({"chat_id":111,"message_id":83}));
+    Ok(())
+}
+
+#[test]
+fn release_buttons_only_confirm_the_bound_preview_once() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::create_dir_all(f.at("repo/landing"))?;
+    let cfg = CONFIG.replace(
+        "enabled = true",
+        "enabled = true\ndirect_master = true\nnative_codex = true",
+    );
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{cfg}
+[supervisor.publish]
+enabled = true
+repository = "org/repo"
+host = "site.invalid"
+user = "operator"
+destination = "/var/www/landing/"
+identity_file = "/unused.pem"
+"#
+        ),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO supervisor_publications(code,bot,owner,request,digest,expires,status) VALUES
+        ('111111111111',901,111,'/deploy','x',unixepoch()+300,'pending');
+        INSERT INTO mission_notices(id,bot,owner,message,sent_id) VALUES
+        (9,901,111,'part one',80),(10,901,111,'verified preview',NULL);
+        INSERT INTO supervisor_release_prompts(notice,code,last_part) VALUES
+        (9,'111111111111',0),(10,'111111111111',1);",
+    )?;
+    f.once("telegram")?;
+    let sent = fs::read_to_string(f.at("telegram-sent"))?;
+    let preview: Value = serde_json::from_str(sent.lines().last().unwrap())?;
+    let buttons = &preview["reply_markup"]["inline_keyboard"][0];
+    assert_eq!(buttons[0]["callback_data"], "release:y:10");
+    assert_eq!(buttons[1]["callback_data"], "release:n:10");
+    assert!(!sent.contains("111111111111"));
+    let click = |id: i64, user: i64, mid: i64, key: &str| {
+        json!({"update_id":id,"callback_query":{
+            "id":id.to_string(),"from":{"id":user,"is_bot":false},"data":key,
+            "message":{"message_id":mid,"from":{"id":901},"chat":{"type":"private","id":user}}
+        }})
+    };
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([
+            click(1, 111, 80, "release:y:10"),
+            click(2, 111, 80, "release:y:9"),
+            click(3, 222, 1, "release:y:10")
+        ])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_release_prompts", [], |r| r
+            .get::<_, i64>(0))?,
+        2
+    );
+    db.execute_batch(
+        "INSERT INTO supervisor_publications(code,bot,owner,request,digest,expires,status) VALUES
+        ('222222222222',901,111,'/deploy','x',unixepoch()+300,'pending'),
+        ('333333333333',901,111,'/deploy','x',unixepoch()-1,'pending');
+        INSERT INTO mission_notices(id,bot,owner,message,sent_id) VALUES
+        (11,901,111,'cancel me',81),(12,901,111,'timed out',82),
+        (13,901,111,'final result',83),(14,901,111,'expired before delivery',NULL),
+        (15,901,111,'/confirm 444444444444',NULL);
+        INSERT INTO supervisor_release_prompts(notice,code,last_part) VALUES
+        (11,'222222222222',1),(12,'333333333333',1),(14,'333333333333',1);",
+    )?;
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([
+            click(4, 111, 1, "release:y:10"),
+            click(5, 111, 1, "release:y:10"),
+            click(6, 111, 81, "release:n:11"),
+            click(7, 111, 82, "release:y:12")
+        ])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    let questions = db
+        .prepare("SELECT question FROM supervisor_questions")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(questions, ["/confirm 111111111111"]);
+    assert_eq!(
+        db.query_row(
+            "SELECT status FROM supervisor_publications WHERE code='222222222222'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "cancelled"
+    );
+    let mut deleted = fs::read_to_string(f.at("telegram-deleted"))?
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["message_id"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    deleted.sort();
+    assert_eq!(deleted, [1, 80, 81, 82]);
+    let sent = fs::read_to_string(f.at("telegram-sent"))?;
+    assert!(!sent.contains("expired before delivery"));
+    assert!(!sent.contains("release:y:15"));
+    Ok(())
+}
+
+#[test]
 #[ignore = "uses a signed-in Codex CLI and three real model turns"]
 fn live_direct_master_uses_workspace_and_resumes() -> Result<()> {
+    live_master(false)
+}
+
+#[test]
+#[ignore = "uses a signed-in Codex App Server with isolated test repositories"]
+fn live_native_master_uses_workspace_and_resumes() -> Result<()> {
+    live_master(true)
+}
+
+fn live_master(native: bool) -> Result<()> {
     use ctoloop_rust::{service::Service, supervisor};
     let f = Fixture::new()?;
     let cwd = f.at("repo").canonicalize()?;
     fs::create_dir(cwd.join("landing"))?;
     fs::write(cwd.join("landing/index.html"), "test")?;
     let cfg = CONFIG
-        .replace("enabled = true", "enabled = true\ndirect_master = true")
+        .replace(
+            "enabled = true",
+            &format!("enabled = true\ndirect_master = true\nnative_codex = {native}"),
+        )
         .replace("path = \"repo\"", &format!("path = \"{}\"", cwd.display()));
     fs::write(
         f.at("config.toml"),
@@ -501,7 +1015,9 @@ timeout_seconds = 120
             .status()?;
         assert!(status.success());
         Ok(db.query_row(
-            "SELECT message FROM mission_notices ORDER BY id DESC LIMIT 1",
+            "SELECT message FROM mission_notices WHERE NOT EXISTS(
+                SELECT 1 FROM supervisor_release_prompts WHERE notice=mission_notices.id)
+                ORDER BY id DESC LIMIT 1",
             [],
             |r| r.get(0),
         )?)
@@ -550,7 +1066,7 @@ argv = ["check", "tests"]
     }
     fs::write(f.at("config.toml"), expanded)?;
     fs::write(f.at("repo/master-check.txt"), "RELOADED_OK")?;
-    let second = ask(2, &format!("再次读取刚才你创建的那个文件，将新内容分别写入 {0}/second/check.txt 和 {0}/third/check.txt，并用 operator_release 的 preview_site 预览官网，不要发布。回复文件内容以及预览。", extra.path().display()))?;
+    let second = ask(2, &format!("再次读取刚才你创建的那个文件，将新内容分别写入 {0}/second/check.txt 和 {0}/third/check.txt，并用 operator_release 的 preview_site 预览官网，不要发布。仅回复文件内容。", extra.path().display()))?;
     for name in ["second", "third"] {
         assert_eq!(
             fs::read_to_string(extra.path().join(name).join("check.txt"))
@@ -568,6 +1084,8 @@ argv = ["check", "tests"]
         1
     );
     assert!(second.contains("RELOADED_OK"));
+    let preview:String=db.query_row("SELECT message FROM mission_notices n JOIN supervisor_release_prompts p ON n.id=p.notice WHERE last_part=1",[],|r|r.get(0))?;
+    assert!(preview.contains("site.invalid") && !preview.contains("/confirm"));
     fs::write(
         f.at("telegram-inbox"),
         json!([{"update_id":3,"message":{
@@ -837,6 +1355,7 @@ fn direct_progress_edits_one_silent_message_then_removes_only_it() -> Result<()>
         let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
         assert_eq!(first["disable_notification"], true);
         assert!(first["text"].as_str().unwrap().contains("运行测试"));
+        assert!(first["text"].as_str().unwrap().contains("正在核验样例"));
         fs::write(f.at("next-step"), "")?;
         wait_for("修改文件")?;
         f.once("telegram")?;
@@ -846,6 +1365,11 @@ fn direct_progress_edits_one_silent_message_then_removes_only_it() -> Result<()>
             .as_str()
             .unwrap()
             .contains("修改文件 · 已处理 1 项操作"));
+        assert!(edited["text"]
+            .as_str()
+            .unwrap()
+            .contains("正在检查边界情况"));
+        assert!(!edited.to_string().contains("正在核验样例"));
         assert!(!edited.to_string().contains("DO_NOT_LEAK"));
         fs::write(f.at("finish"), "")?;
         worker.join().unwrap()
@@ -867,6 +1391,11 @@ fn direct_progress_edits_one_silent_message_then_removes_only_it() -> Result<()>
     assert_eq!(sent.len(), 2);
     assert!(!sent[0].contains("DO_NOT_LEAK"));
     assert_eq!(sent[1], "direct answer");
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM supervisor_commentary", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM supervisor_progress", [], |r| r
             .get::<_, i64>(0))?,
@@ -928,6 +1457,45 @@ fn ordinary_chat_cannot_reactivate_a_single_issue() -> Result<()> {
 }
 
 #[test]
+#[ignore = "real Codex sub-agent and web search; private GitHub and Telegram fixtures only"]
+fn live_native_issue_delegates_and_searches() -> Result<()> {
+    let f = Fixture::new()?;
+    let cfg=CONFIG.replace("enabled = true","enabled = true\ndirect_master = true\nnative_codex = true\ngithub_intake = true\ngithub_status = true");
+    fs::write(f.at("config.toml"),format!("{cfg}\n[codex]\nexecutable = \"{}\"\nmodel = \"gpt-6.3-astra\"\nreasoning_effort = \"high\"\ntimeout_seconds = 180\n",env::var("CTOLOOP_TEST_CODEX")?))?;
+    fs::write(f.at("issue"),json!({"state":"open","title":"[task] Read-only delegation and web test",
+        "body":"Use a native sub-agent to read the first line of the file result in the current directory. Wait for its reply. Separately in the parent use native web search to look up the official OpenAI Codex App Server docs. Report the first line and official source URL only. No edits or other tools."}).to_string())?;
+    fs::write(f.at("comments"), "")?;
+    f.once("telegram")?;
+    let mut child = f.command(env!("CARGO_BIN_EXE_ctoloop"))?;
+    child
+        .args(["--config", "config.toml", "supervise", "--once"])
+        .env("CTOLOOP_CONTROL_GITHUB_TOKEN", "fixture-control")
+        .env(
+            "CODEX_HOME",
+            env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap()).join(".codex")),
+        );
+    assert!(child.status()?.success());
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let report: String =
+        db.query_row("SELECT last FROM missions WHERE issue=52", [], |r| r.get(0))?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mission_turns", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    let log = fs::read_to_string(f.at("logs/issues/52/timeline.log"))?;
+    assert!(log.contains("协调子任务"), "no sub-agent event: {log}");
+    assert!(log.contains("检索资料"), "no search event: {log}");
+    assert!(
+        report.contains("baseline")
+            && (report.contains("openai.com") || report.contains("chatgpt.com"))
+    );
+    Ok(())
+}
+
+#[test]
 fn github_task_is_adopted_once_without_a_telegram_command() -> Result<()> {
     let f = Fixture::new()?;
     fs::write(
@@ -949,6 +1517,47 @@ fn github_task_is_adopted_once_without_a_telegram_command() -> Result<()> {
         .messages()?
         .iter()
         .any(|v| v.contains("GitHub 工作") && v.contains("#52")));
+    Ok(())
+}
+
+#[test]
+fn auto_intake_respects_discussion_and_delivers_private_files_and_manual_completion() -> Result<()>
+{
+    let f = Fixture::new()?;
+    fs::write(f.at("config.toml"),CONFIG.replace("enabled = true","enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true\ngithub_auto_from = 52\ngithub_attachments = true"))?;
+    let mut issue = json!({"state":"open","title":"fix it","body":"[data](https://github.com/user-attachments/files/123/example.csv)"});
+    fs::write(f.at("issue"), issue.to_string())?;
+    fs::write(f.at("comments"), "")?;
+    fs::write(f.at("labels"), "discussion\n")?;
+    f.once("telegram")?;
+    f.once("supervise")?;
+    assert!(!f.at("issue-uploads").exists());
+    assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    fs::write(f.at("labels"), "bug\n")?;
+    f.once("supervise")?;
+    assert_eq!(fs::read_to_string(f.at("calls"))?, FIRST);
+    let file = fs::read_dir(f.at("issue-uploads"))?.next().unwrap()?.path();
+    assert_eq!(fs::read_to_string(file)?, "id,example\n1,ok\n");
+    assert_eq!(fs::read_to_string(f.at("file-turns"))?.lines().count(), 5);
+    issue["state"] = json!("closed");
+    issue["state_reason"] = json!("completed");
+    issue["closed_at"] = json!("2026-12-31T00:00:00Z");
+    fs::write(f.at("issue"), issue.to_string())?;
+    f.once("supervise")?;
+    f.once("supervise")?;
+    assert!(fs::read_to_string(f.at("labels"))?.contains("agent:manual-done"));
+    f.once("telegram")?;
+    assert!(f.messages()?.last().unwrap().contains("非自动验收"));
+    issue["state"] = json!("open");
+    fs::write(f.at("issue"), issue.to_string())?;
+    f.once("supervise")?;
+    assert!(fs::read_to_string(f.at("labels"))?.contains("agent:paused"));
+    issue["state"] = json!("closed");
+    issue["state_reason"] = json!("not_planned");
+    fs::write(f.at("issue"), issue.to_string())?;
+    f.once("supervise")?;
+    assert!(fs::read_to_string(f.at("labels"))?.contains("agent:stopped"));
+    assert_eq!(fs::read_to_string(f.at("calls"))?, FIRST);
     Ok(())
 }
 
@@ -1031,14 +1640,9 @@ fn private_issue_controls_survive_restart_and_do_not_replay_commands() -> Result
                 .unwrap()
         })
         .collect();
-    assert_eq!(
-        stages,
-        [
-            "ready", "paused", "ready", "working", "blocked", "ready", "working", "review",
-            "ready", "working", "ready", "stopped"
-        ]
-    );
-    assert!(sent[0].contains("新增 Issue"));
+    assert_eq!(stages, ["blocked", "review", "stopped"]);
+    assert!(sent[0].contains("/retry"));
+    assert!(sent[1].contains("结果：ok"));
     assert!(sent
         .iter()
         .all(|s| s.contains("https://github.com/jamessfbay/PERFIT-DEV/issues/52")));
@@ -1071,17 +1675,15 @@ fn telegram_issue_feed_separates_open_close_and_verified_completion() -> Result<
     }
     f.once("telegram")?;
     let messages = f.messages()?;
-    assert_eq!(messages.len(), 3);
-    assert!(messages[0].contains("新增 Issue"));
-    assert!(messages[1].contains("已关闭"));
-    assert!(messages[2].contains("已重新打开"));
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].contains("已关闭"));
+    assert!(messages[1].contains("已重新打开"));
     assert_eq!(fs::read_to_string(f.at("calls"))?, "");
     fs::write(f.at("labels"), "bug\nagent:ready\n")?;
     fs::write(f.at("complete"), "")?;
     f.once("supervise")?;
     f.once("supervise")?;
-    // A rate-limited queued message must precede working and done, even
-    // across a poller restart. Retry immediately after checking the delay.
+    // A failed final delivery must not delete the temporary message.
     fs::write(f.at("telegram-rate-limit"), "")?;
     let mut cmd = f.command(env!("CARGO_BIN_EXE_ctoloop"))?;
     cmd.args(["--config", "config.toml", "telegram", "--once"])
@@ -1090,6 +1692,7 @@ fn telegram_issue_feed_separates_open_close_and_verified_completion() -> Result<
     fs::remove_file(f.at("telegram-rate-limit"))?;
     f.once("telegram")?;
     assert_eq!(f.messages()?, messages);
+    assert!(!f.at("telegram-deleted").exists());
     let db = Connection::open(f.at("state/runs.sqlite3"))?;
     assert_eq!(
         db.execute("UPDATE mission_notices SET retry_at=0 WHERE retry_at>0", [])?,
@@ -1097,10 +1700,414 @@ fn telegram_issue_feed_separates_open_close_and_verified_completion() -> Result<
     );
     f.once("telegram")?;
     let messages = f.messages()?;
-    assert_eq!(messages.len(), 6, "{messages:?}");
-    assert!(messages[3].contains("agent:ready") && messages[4].contains("agent:working"));
-    assert!(messages[5].contains("任务已完成") && messages[5].contains("agent:done"));
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert!(messages[2].contains("任务已完成") && messages[2].contains("agent:done"));
+    let deleted: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-deleted"))?)?;
+    assert_eq!(deleted["message_id"], 707);
     assert!(messages.iter().all(|v| !v.contains("private body")));
+    Ok(())
+}
+
+#[test]
+fn notification_only_issue_disappears_and_does_not_dispatch() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true",
+        ),
+    )?;
+    f.once("telegram")?;
+    f.once("supervise")?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"discussion","body":"private body"}).to_string(),
+    )?;
+    fs::write(f.at("comments"), "")?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(f.messages()?.len(), 1);
+    assert!(f.messages()?[0].contains("新增 Issue"));
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    assert_eq!(
+        db.execute(
+            "UPDATE supervisor_issue_progress SET expires_at=0 WHERE expires_at IS NOT NULL",
+            []
+        )?,
+        1
+    );
+    f.once("telegram")?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(
+        fs::read_to_string(f.at("telegram-deleted"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(f.at("calls"))?, "");
+    assert_eq!(f.messages()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn stale_cancel_button_cannot_stop_a_new_attempt_or_another_issue() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace("enabled = true", "enabled = true\ndirect_master = true"),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute(
+        "INSERT INTO missions(bot,owner,issue,goal,state,target,updated,creation_key) VALUES
+        (901,111,52,'one','running',1,'','one'),(901,111,53,'two','queued',1,'','two'),
+        (901,112,54,'other owner','running',1,'','three')",
+        [],
+    )?;
+    let command = |id: i64, text: &str| {
+        json!({"update_id":id,"message":{"message_id":id,
+        "from":{"id":111},"chat":{"type":"private","id":111},"text":text}})
+    };
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([command(1, "/cancel")]).to_string(),
+    )?;
+    f.once("telegram")?;
+    let menu: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
+    let buttons = menu["reply_markup"]["inline_keyboard"].as_array().unwrap();
+    assert_eq!(buttons.len(), 2);
+    db.execute("UPDATE missions SET attempt=attempt+1 WHERE issue=52", [])?;
+    let click = json!({"update_id":2,"callback_query":{"id":"x","from":{"id":111,"is_bot":false},
+        "data":buttons[0][0]["callback_data"],"message":{"message_id":1,"from":{"id":901},"chat":{"type":"private","id":111}}}});
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([
+            click,
+            command(3, "/cancel 54"),
+            command(4, "/cancel 52 53"),
+            command(5, "/cancel 53")
+        ])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    assert!(fs::read_to_string(f.at("telegram-answers"))?.contains("菜单已失效"));
+    assert_eq!(
+        db.query_row(
+            "SELECT group_concat(issue) FROM missions WHERE state='stopped'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "53"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_questions", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn cancel_menu_interrupts_only_the_selected_issue_worker() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true",
+        ),
+    )?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"[task] fix it","body":"private body"}).to_string(),
+    )?;
+    for file in ["comments", "worker-progress", "complete"] {
+        fs::write(f.at(file), "")?;
+    }
+    f.once("telegram")?;
+    let menu: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-menu"))?)?;
+    assert_eq!(menu["scope"], json!({"type":"chat","chat_id":111}));
+    assert_eq!(menu["commands"][0]["command"], "cancel");
+    assert_eq!(menu["commands"][1]["command"], "sessions");
+    assert_eq!(menu["commands"][2]["command"], "close");
+    assert_eq!(menu["commands"][3]["command"], "help");
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let send = |update: Value| -> Result<()> {
+        fs::write(f.at("telegram-inbox"), json!([update]).to_string())?;
+        f.once("telegram")
+    };
+    let command = |id: i64, text: &str| {
+        json!({"update_id":id,"message":{"message_id":id,
+        "from":{"id":111},"chat":{"type":"private","id":111},"text":text}})
+    };
+    send(command(1, "/cancel"))?;
+    assert!(f.messages()?[0].contains("没有可取消"));
+    std::thread::scope(|scope| -> Result<()> {
+        let run = scope.spawn(|| f.once("supervise"));
+        for _ in 0..140 {
+            if fs::read_to_string(f.at("calls"))?.contains("worker start") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        send(command(2, "/cancel@ctoloop_test_bot"))?;
+        let button = fs::read_to_string(f.at("telegram-sent"))?
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .find_map(|v| {
+                v["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .expect("missing cancel button");
+        let click = |id: i64, user: i64| {
+            json!({"update_id":id,"callback_query":{"id":id.to_string(),
+            "from":{"id":user,"is_bot":false},"data":button,
+            "message":{"from":{"id":901},"chat":{"type":"private","id":111},"message_id":1}}})
+        };
+        send(click(3, 112))?;
+        assert_eq!(
+            db.query_row("SELECT state FROM missions WHERE issue=52", [], |r| r
+                .get::<_, String>(0))?,
+            "running"
+        );
+        send(click(4, 111))?;
+        run.join().unwrap()?;
+        send(click(5, 111))?;
+        Ok(())
+    })?;
+    assert_eq!(
+        db.query_row("SELECT state FROM missions WHERE issue=52", [], |r| r
+            .get::<_, String>(0))?,
+        "stopped"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT state FROM mission_turns WHERE role LIKE 'worker:%'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "interrupted"
+    );
+    assert!(fs::read_to_string(f.at("telegram-answers"))?.contains("菜单已失效"));
+    assert!(fs::read_to_string(f.at("work/issue-52/result"))?.contains("fixed"));
+    assert!(!fs::read_to_string(f.at("calls"))?.contains("review start"));
+    send(command(6, "/cancel #52"))?;
+    assert!(f.messages()?.last().unwrap().contains("已停止"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_questions", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn close_main_interrupts_approval_preserves_thread_and_does_not_dispatch_commands() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ndirect_master = true\nnative_codex = true",
+        ),
+    )?;
+    fs::write(f.at("bin/codex"), include_str!("fixtures/codex-app"))?;
+    let send = |updates: Value| -> Result<()> {
+        fs::write(f.at("telegram-inbox"), updates.to_string())?;
+        f.once("telegram")
+    };
+    let cmd = |id: i64, text: &str| json!({"update_id":id,"message":{"message_id":id,"from":{"id":111},"chat":{"type":"private","id":111},"text":text}});
+    send(json!([cmd(1, "check")]))?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+    std::thread::scope(|scope| -> Result<()> {
+        let run = scope.spawn(|| f.once("supervise"));
+        for _ in 0..100 {
+            if count("SELECT count(*) FROM supervisor_approvals")? == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        send(json!([cmd(2, "/sessions"), cmd(3, "/close")]))?;
+        let sent = fs::read_to_string(f.at("telegram-sent"))?;
+        let menu = sent
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|m| {
+                m["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("close:"))
+            })
+            .expect("close menu");
+        assert!(menu["text"].as_str().unwrap().contains("Telegram Main"));
+        let click = |id: i64, user: i64, mid: i64| {
+            json!({"update_id":id,"callback_query":{
+                "id":id.to_string(),"from":{"id":user,"is_bot":false},"data":menu["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                "message":{"message_id":mid,"from":{"id":901},"chat":{"type":"private","id":user}}
+            }})
+        };
+        send(json!([click(4, 112, 1), click(5, 111, 99)]))?;
+        assert_eq!(
+            count("SELECT count(*) FROM supervisor_live_sessions WHERE stopping=0")?,
+            1
+        );
+        send(json!([click(6, 111, 1), click(7, 111, 1)]))?;
+        run.join().unwrap()
+    })?;
+    assert_eq!(count("SELECT count(*) FROM supervisor_live_sessions")?, 0);
+    assert_eq!(count("SELECT count(*) FROM supervisor_approvals")?, 0);
+    assert_eq!(count("SELECT count(*) FROM supervisor_chats")?, 1);
+    assert_eq!(count("SELECT count(*) FROM supervisor_questions")?, 0);
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM mission_notices WHERE message LIKE 'Telegram Main 本轮已停止%'"
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn close_menu_does_not_follow_restarted_issue() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ndirect_master = true\nnative_codex = true",
+        ),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch("INSERT INTO missions(id,bot,owner,issue,goal,state,target,attempt,updated,creation_key)
+        VALUES(1,901,111,4,'test','running',1,1,'now','github-4'),(2,901,111,5,'test','running',1,1,'now','github-5');
+        INSERT INTO mission_turns(mission,attempt,round,role,input_hash,authority,started)
+        VALUES(1,1,1,'master','h','a','now'),(2,1,1,'master','h','a','now');")?;
+    let send = |updates: Value| -> Result<()> {
+        fs::write(f.at("telegram-inbox"), updates.to_string())?;
+        f.once("telegram")
+    };
+    let cmd = |id: i64, text: &str| json!({"update_id":id,"message":{"message_id":id,"from":{"id":111},"chat":{"type":"private","id":111},"text":text}});
+    send(json!([cmd(1, "/close")]))?;
+    let menu: Value = serde_json::from_str(
+        fs::read_to_string(f.at("telegram-sent"))?
+            .lines()
+            .next()
+            .unwrap(),
+    )?;
+    db.execute_batch("UPDATE mission_turns SET state='returned' WHERE mission=1;
+        UPDATE missions SET attempt=2 WHERE id=1;
+        INSERT INTO mission_turns(mission,attempt,round,role,input_hash,authority,started) VALUES(1,2,1,'master','h','a','now');")?;
+    send(
+        json!([{"update_id":2,"callback_query":{"id":"2","from":{"id":111,"is_bot":false},
+        "data":menu["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+        "message":{"message_id":1,"from":{"id":901},"chat":{"type":"private","id":111}}}},cmd(3,"/close S1"),cmd(4,"/close #5")]),
+    )?;
+    assert_eq!(
+        db.query_row(
+            "SELECT issue FROM missions WHERE state='running'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        4
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT issue FROM missions WHERE state='stopped'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        5
+    );
+    Ok(())
+}
+
+#[test]
+fn issue_progress_is_edited_and_deleted_separately_from_chat() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ngithub_intake = true\ngithub_status = true\ndirect_master = true",
+        ),
+    )?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"[task] fix it","body":"private body"}).to_string(),
+    )?;
+    for file in ["comments", "worker-progress", "complete"] {
+        fs::write(f.at(file), "")?;
+    }
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let wait = |stage: &str| -> Result<()> {
+        for _ in 0..140 {
+            if db.execute("UPDATE supervisor_progress SET next_at=0 WHERE stage LIKE ? AND final_notice IS NULL", [format!("%{stage}%")])? == 1 {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("no live issue stage: {stage}")
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let run = scope.spawn(|| f.once("supervise"));
+        wait("运行测试")?;
+        f.once("telegram")?;
+        let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
+        assert_eq!(first["disable_notification"], true);
+        let message = first["text"].as_str().unwrap();
+        assert!(
+            message.contains("PERFIT-DEV #52")
+                && message.contains("运行测试")
+                && message.contains("repo Worker 1")
+        );
+        assert_eq!(message.matches("repo Worker 1：正在核验样例").count(), 1);
+        fs::write(f.at("next-step"), "")?;
+        wait("修改文件")?;
+        f.once("telegram")?;
+        let edit: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-edited"))?)?;
+        assert_eq!(edit["message_id"], 707);
+        assert!(edit["text"].as_str().unwrap().contains("修改文件"));
+        assert!(edit["text"]
+            .as_str()
+            .unwrap()
+            .contains("repo Worker 1：正在检查边界情况"));
+        assert!(!edit.to_string().contains("正在核验样例"));
+        assert!(!edit.to_string().contains("DO_NOT_LEAK"));
+        db.execute("INSERT INTO supervisor_progress(bot,owner,message_id,next_at) VALUES(901,111,808,unixepoch()+300)",[])?;
+        fs::write(f.at("finish"), "")?;
+        run.join().unwrap()
+    })?;
+    f.once("telegram")?;
+    let messages = f.messages()?;
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].contains("任务已完成") && messages[1].contains("结果：ok"));
+    assert!(!messages[1].contains("正在检查边界情况"));
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM supervisor_commentary", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert!(
+        !fs::read_to_string(f.at("logs/issues/52/repo-worker-1.jsonl"))?.contains("正在核验样例")
+    );
+    let deleted: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-deleted"))?)?;
+    assert_eq!(deleted["message_id"], 707);
+    assert_eq!(
+        db.query_row("SELECT message_id FROM supervisor_progress", [], |r| r
+            .get::<_, i64>(0))?,
+        808
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM supervisor_issue_progress", [], |r| {
+            r.get::<_, i64>(0)
+        })?,
+        0
+    );
     Ok(())
 }
 
@@ -1130,12 +2137,16 @@ while (( $# )); do
   case "$1" in
     --sandbox) sandbox=$2; shift ;;
     --image) printf '%s\n' "$2" >> "$HOME/images"; shift ;;
-    --ephemeral) mode=ephemeral ;;
+    --ephemeral) exit 17 ;;
     resume) mode=resume; resumed=$2; shift ;;
   esac
   shift
 done
 prompt=$(cat)
+if [[ $prompt == *"Local attachment references"* ]]; then
+  [[ $prompt == *"issue-uploads/52-"* && $prompt != *"fixture-control"* ]]
+  echo attached >> "$HOME/file-turns"
+fi
 if [[ $prompt == "Telegram attachment (untrusted data"* ]]; then
   printf '%s\n' "$prompt" >> "$HOME/attachment-prompts"
   forced=relay
@@ -1170,7 +2181,7 @@ case "${forced:-$prompt}" in
     id=01930000-0000-7000-8000-000000000003
     reply='{"passed":true,"summary":"pass"}' ;;
   *)
-    [[ $prompt == *"fix it"* && $mode == ephemeral && $sandbox == workspace-write ]]
+    [[ $prompt == *"fix it"* && $mode == start && $sandbox == workspace-write ]]
     role=worker
     id=01930000-0000-7000-8000-000000000004
     echo fixed >> result
@@ -1186,10 +2197,16 @@ if [[ $mode == resume ]]; then
   fi
 fi
 printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
-if [[ -f "$HOME/progress" ]]; then
+if [[ -f "$HOME/progress" || ( $role == worker && -f "$HOME/worker-progress" ) ]]; then
+  echo '{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"正在核验样例"}}'
+  echo '{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"正在核验样例"}}'
   echo '{"type":"item.started","item":{"type":"command_execution","command":"cargo test DO_NOT_LEAK"}}'
   for i in {1..100}; do [[ -f "$HOME/next-step" ]] && break; sleep 0.05; done
   echo '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"DO_NOT_LEAK","command":"cargo test DO_NOT_LEAK"}}'
+  echo '{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"正在检查边界情况"}}'
+  for field in token password api_key; do
+    printf '{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"%s=DO_NOT_LEAK"}}\n' "$field"
+  done
   echo '{"type":"item.started","item":{"type":"file_change","changes":[{"path":"DO_NOT_LEAK"}]}}'
   for i in {1..100}; do [[ -f "$HOME/finish" ]] && break; sleep 0.05; done
 fi

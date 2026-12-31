@@ -61,7 +61,7 @@ pub fn run_cancellable(
     timeout: u64,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Output> {
-    run_observed(c, input, timeout, cancelled, |_| {})
+    run_observed(c, input, timeout, cancelled, |_, _| {})
 }
 
 pub(crate) fn run_observed(
@@ -69,7 +69,7 @@ pub(crate) fn run_observed(
     input: &str,
     timeout: u64,
     cancelled: &(dyn Fn() -> bool + Sync),
-    mut observe: impl FnMut(&File),
+    mut observe: impl FnMut(&File, bool),
 ) -> Result<Output> {
     ensure!(!cancelled(), "command cancelled");
     c.env_remove("CTOLOOP_READY_FILE");
@@ -98,7 +98,11 @@ pub(crate) fn run_observed(
     let t = Instant::now();
     let mut last_poll = t;
     let code = loop {
-        ensure!(!cancelled(), "command cancelled");
+        if cancelled() {
+            drop(group);
+            observe(&out, true);
+            bail!("command cancelled");
+        }
         if let Some(s) = group.child.try_wait()? {
             group.reaped = true;
             break s.code().unwrap_or(-1);
@@ -107,12 +111,14 @@ pub(crate) fn run_observed(
             break 124;
         }
         if last_poll.elapsed() >= Duration::from_millis(400) {
-            observe(&out);
+            observe(&out, false);
             last_poll = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     drop(group);
+    // Short-lived processes and the last partial poll still have events.
+    observe(&out, true);
     Ok(Output {
         text: read(&mut out)?,
         err: read(&mut err)?,
@@ -121,9 +127,9 @@ pub(crate) fn run_observed(
 }
 
 // Reap on every early return, including cancellation and polling errors.
-struct ProcessGroup {
-    child: std::process::Child,
-    reaped: bool,
+pub(crate) struct ProcessGroup {
+    pub(crate) child: std::process::Child,
+    pub(crate) reaped: bool,
 }
 impl Drop for ProcessGroup {
     fn drop(&mut self) {

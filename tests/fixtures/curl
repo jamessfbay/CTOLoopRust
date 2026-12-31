@@ -13,6 +13,14 @@ for arg in "$@"; do
 done
 
 case "$config" in
+  *https://github.com/user-attachments/files/123/example.csv\"*)
+    [[ "$config" == *$'\n''oauth2-bearer="fixture-control"' ]]
+    printf '302 https://objects.githubusercontent.com/asset?test=1' ;;
+  *https://objects.githubusercontent.com/asset*)
+    # Only the storage URL may survive the redirect.
+    [[ "$config" == 'url = "https://objects.githubusercontent.com/asset?test=1"' ]]
+    printf 'id,example\n1,ok\n' > "$output"
+    printf '200 ' ;;
   */getFile\")
     printf '%s\n' "$payload" >> "$FIX/file-requests"
     case "$payload" in
@@ -26,6 +34,13 @@ case "$config" in
   */photos/file_1.jpg\") printf '\377\330\377mock' > "$output" ;;
   */documents/file_2.csv\") printf 'id,value\n1,READ_FROM_CSV_4926\n' > "$output" ;;
   */getMe\") echo '{"ok":true,"result":{"id":901,"username":"ctoloop_test_bot"}}' ;;
+  */getMyCommands\") echo '{"ok":true,"result":[{"command":"help","description":"Help"}]}' ;;
+  */setMyCommands\")
+    printf '%s\n' "$payload" > "$FIX/telegram-menu"
+    echo '{"ok":true,"result":true}' ;;
+  */answerCallbackQuery\")
+    printf '%s\n' "$payload" >> "$FIX/telegram-answers"
+    echo '{"ok":true,"result":true}' ;;
   */getUpdates\")
     printf '%s\n' "$payload" >> "$FIX/telegram-requests"
     if [[ -f "$FIX/telegram-inbox" ]]; then

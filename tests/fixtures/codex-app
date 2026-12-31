@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Offline App Server protocol fixture. Never runs the sample command."""
+import json
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1:] == ["login", "status"]:
+    sys.exit(0)
+
+def receive():
+    return json.loads(sys.stdin.readline())
+
+def send(**kwargs):
+    print(json.dumps(kwargs), flush=True)
+
+assert "app-server" in sys.argv and "--stdio" in sys.argv
+assert "--ignore-user-config" not in sys.argv and "mcp_servers={}" not in sys.argv
+assert "web_search=\"live\"" in sys.argv and "features.multi_agent_v2=true" in sys.argv
+assert receive()["method"] == "initialize"
+send(id=1, result={})
+assert receive()["method"] == "initialized"
+req = receive()
+assert req["method"] == "thread/start"
+assert req["params"]["approvalPolicy"] == "on-request"
+assert req["params"]["approvalsReviewer"] == "user"
+assert req["params"]["sandbox"] == "read-only"
+assert "features.request_permissions_tool=true" in sys.argv
+thread = "01930000-0000-7000-8000-000000000008"
+root = Path.home()
+pool = (root / "pool").exists()
+if pool:
+    import uuid
+    thread = str(uuid.uuid4())
+send(id=2, result={"thread":{"id":thread},"sandbox":{"type":"readOnly","networkAccess":False},
+                   "approvalPolicy":"on-request","approvalsReviewer":"user"})
+turn = receive()
+assert turn["method"] == "turn/start"
+send(id=3, result={"turn":{"id":"turn"}})
+send(method="turn/completed",params={"threadId":"child","turn":{"id":"turn","status":"completed"}})
+params = {"threadId":thread,"turnId":"turn","itemId":"cmd1","command":"curl -I https://example.org","cwd":"/test"}
+if pool:
+    text = turn["params"]["input"][0]["text"]
+    key = "chat" if text == "chat" else str(json.loads(text)["issue"])
+    (root / f"started-{key}").touch()
+    if key in ["1","2","3"]:
+        path = root / ("second" if key=="3" else "repo")
+        profile = {"fileSystem":{"write":[str(path.resolve())]}}
+        send(id=23,method="item/permissions/requestApproval",params=dict(params,permissions=profile))
+        assert receive()["result"] == {"scope":"turn","permissions":profile}
+        (root / f"granted-{key}").touch()
+    for _ in range(1200):
+        if key == "chat" or (root / f"finish-{key}").exists() or (root / "finish-all").exists():
+            break
+        time.sleep(.05)
+    send(method="item/completed",params={"threadId":thread,"turnId":"turn",
+         "item":{"type":"agentMessage","phase":"final_answer","text":"pool answer "+key}})
+    send(method="turn/completed",params={"threadId":thread,"turn":{"id":"turn","status":"completed"}})
+    sys.exit()
+send(id=23,method="item/commandExecution/requestApproval",params=dict(params,turnId="old"))
+assert receive()=={"id":23,"result":{"decision":"decline"}}
+send(id=24,method="item/commandExecution/requestApproval",params=params)
+assert receive()=={"id":24,"result":{"decision":"accept"}}
+send(method="item/completed",params={"threadId":thread,"turnId":"turn",
+    "item":{"type":"agentMessage","phase":"final_answer","text":"permission test complete"}})
+send(method="turn/completed",params={"threadId":thread,"turn":{"id":"turn","status":"completed"}})

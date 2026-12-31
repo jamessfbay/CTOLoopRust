@@ -1,6 +1,9 @@
 mod activity;
+mod cancel;
 mod commands;
 mod progress;
+mod release;
+mod sessions;
 mod uploads;
 
 use crate::{
@@ -118,10 +121,10 @@ impl Bot<'_> {
     }
 
     fn send(&self, chat: i64, message: &str) -> Result<()> {
-        self.send_id(chat, message).map(|_| ())
+        self.send_id(chat, message, vec![]).map(|_| ())
     }
 
-    fn send_id(&self, chat: i64, message: &str) -> Result<Option<i64>> {
+    fn send_id(&self, chat: i64, message: &str, buttons: Vec<V>) -> Result<Option<i64>> {
         // Telegram also accepts astral Unicode. Count UTF-16 units conservatively.
         let mut remaining = 4000;
         let text: String = message
@@ -135,11 +138,12 @@ impl Bot<'_> {
                 true
             })
             .collect();
-        let result = self.api.request(
-            "sendMessage",
-            json!({"chat_id":chat, "text":text, "link_preview_options":{"is_disabled":true}}),
-            12,
-        )?;
+        let mut payload =
+            json!({"chat_id":chat, "text":text, "link_preview_options":{"is_disabled":true}});
+        if !buttons.is_empty() {
+            payload["reply_markup"] = json!({"inline_keyboard":buttons});
+        }
+        let result = self.api.request("sendMessage", payload, 12)?;
         Ok(result["message_id"].as_i64())
     }
 
@@ -147,7 +151,8 @@ impl Bot<'_> {
         if !self.service.cfg.supervisor.enabled {
             return Ok(());
         }
-        let db = self.service.db.conn()?;
+        let mut db = self.service.db.conn()?;
+        self.retire_release_prompts(&mut db)?;
         // Do not let a later status overtake a rate-limited message in the
         // same chat. Hidden legacy notices must not stall direct mode.
         let mut stmt = db.prepare(
@@ -180,7 +185,18 @@ impl Bot<'_> {
             if !self.allowed(owner) {
                 continue;
             }
-            match self.send_id(owner, &text) {
+            let buttons = if let Some(row) = release::buttons(&db, id)? {
+                if !self.service.cfg.supervisor.publish.enabled {
+                    continue;
+                }
+                vec![row]
+            } else {
+                match crate::supervisor::permission::buttons(&db, id)? {
+                    Some(row) => vec![row],
+                    None => cancel::keyboard(&db, id)?,
+                }
+            };
+            match self.send_id(owner, &text, buttons) {
                 Ok(sent) => {
                     db.execute(
                         "UPDATE mission_notices SET sent_id=? WHERE id=?",
@@ -214,6 +230,9 @@ impl Bot<'_> {
             )
             .optional()?;
         let mut params = json!({"timeout":timeout, "allowed_updates":["message"], "limit":50});
+        if self.service.cfg.supervisor.enabled {
+            params["allowed_updates"] = json!(["message", "callback_query"]);
+        }
         if let Some(id) = offset {
             params["offset"] = json!(id);
         }
@@ -240,7 +259,11 @@ impl Bot<'_> {
             let plain = self.service.cfg.supervisor.enabled
                 && (self.service.cfg.supervisor.direct_master
                     || string(&update["message"]["text"]).trim() != "/id");
-            if let Some(upload) = attachment {
+            let callback = &update["callback_query"];
+            let mut answer = None;
+            if plain && !callback.is_null() {
+                answer = Some(self.control_callback(&tx, callback)?);
+            } else if let Some(upload) = attachment {
                 crate::supervisor::ingest_attachment(
                     self.service,
                     &tx,
@@ -248,7 +271,7 @@ impl Bot<'_> {
                     &update["message"],
                     upload,
                 )?;
-            } else if plain {
+            } else if plain && !self.cancel_command(&tx, &update["message"])? {
                 crate::supervisor::ingest(self.service, &tx, self.id, &update["message"])?;
             }
             tx.execute(
@@ -259,6 +282,15 @@ impl Bot<'_> {
             )?;
             tx.commit()?;
             offset = Some(next);
+            if let Some(text) = answer {
+                if let Err(error) = self.api.request(
+                    "answerCallbackQuery",
+                    json!({"callback_query_id":callback["id"],"text":text}),
+                    5,
+                ) {
+                    eprintln!("Telegram button acknowledgement: {error}");
+                }
+            }
             if plain {
                 continue;
             }
@@ -363,6 +395,12 @@ pub fn run(service: &Service, once: bool) -> Result<()> {
             bot.username,
             settings.allowed_user_ids.len()
         );
+        for &owner in &settings.allowed_user_ids {
+            match bot.register_controls(owner) {
+                Ok(()) => eprintln!("Telegram /cancel /sessions /close menu ready"),
+                Err(error) => eprintln!("Telegram control menu unavailable: {error}"),
+            }
+        }
     }
     if once {
         bot.receive(0)?;

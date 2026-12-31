@@ -40,3 +40,20 @@ CREATE TABLE IF NOT EXISTS telegram_outbox (
 );
 
 CREATE INDEX IF NOT EXISTS telegram_outbox_due ON telegram_outbox (bot_id, retry_at, id);
+
+-- Short-lived, single-use choices attached to one private outbox message.
+CREATE TABLE IF NOT EXISTS telegram_cancel_choices (
+    notice INTEGER NOT NULL,
+    issue INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    PRIMARY KEY (notice, issue)
+);
+CREATE TABLE IF NOT EXISTS telegram_close_choices (
+    notice INTEGER NOT NULL,
+    session INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    PRIMARY KEY (notice, session)
+);
