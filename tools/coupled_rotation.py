@@ -25,9 +25,9 @@ def summarize(tasks, batch):
     for i,task in enumerate(tasks):
         tokens, edits, actions = [], [], []
         for shift in range(6):
-            token = int(np.argmax(batch[i*6+shift]["logits"]))
-            edit = (token+shift)%6
-            tokens.append(token)
+            letter_index = int(np.argmax(batch[i*6+shift]["logits"]))
+            edit = (letter_index+shift)%6
+            tokens.append(letter_index)
             edits.append(edit)
             actions.append(task["options"][edit]["action"])
         by_scope[task["scope"]] = dict(tokens=tokens, edits=edits, actions=actions)
