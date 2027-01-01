@@ -1,0 +1,52 @@
+[
+  {
+    "lock": "c6ef97972dee3961197636f027b7d293bf4340be681e760d1b4851ef26d2275b",
+    "production_authorized": false,
+    "results": [
+      {
+        "impossible_weeks": 39,
+        "minimum_regressed_cases": 404,
+        "weeks": 39,
+        "year": 2023
+      },
+      {
+        "impossible_weeks": 39,
+        "minimum_regressed_cases": 402,
+        "weeks": 39,
+        "year": 2024
+      },
+      {
+        "impossible_weeks": 39,
+        "minimum_regressed_cases": 475,
+        "weeks": 39,
+        "year": 2025
+      }
+    ],
+    "study": "formd-review-v1"
+  },
+  {
+    "lock": "5df3c1383890688e4f946a7496bda571e0d6c00d0f24357f57988a72e3f082d3",
+    "production_authorized": false,
+    "results": [
+      {
+        "impossible_weeks": 30,
+        "minimum_regressed_cases": 163,
+        "weeks": 39,
+        "year": 2016
+      },
+      {
+        "impossible_weeks": 33,
+        "minimum_regressed_cases": 178,
+        "weeks": 39,
+        "year": 2017
+      },
+      {
+        "impossible_weeks": 31,
+        "minimum_regressed_cases": 171,
+        "weeks": 39,
+        "year": 2018
+      }
+    ],
+    "study": "formd-adaptive-v2"
+  }
+]

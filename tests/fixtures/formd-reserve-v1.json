@@ -1,0 +1,77 @@
+{
+  "archive": "b41e49d0dd3ef0bfa34286c9c31023bae132e1bf2e1c8d5766a14850d1b3cff6",
+  "historical": true,
+  "issuers": 21638,
+  "l5_verified": false,
+  "outcome_scoring": false,
+  "panels": [
+    {
+      "close": "2020-03-31",
+      "issuer_order": "e88de0df4f40f80587e3aa59137b7cf505d85430a56ff96f30b1fb58599ea111",
+      "issuers": 2653,
+      "settled": "2020-06-29",
+      "smallest_week": 165,
+      "stage": "primary",
+      "start": "2020-01-01",
+      "weeks": 13,
+      "year": 2020
+    },
+    {
+      "close": "2020-09-29",
+      "issuer_order": "15d8a9dc01f1e849993531137b5460d0063b2f58a902a236b1650d4a60571724",
+      "issuers": 2397,
+      "settled": "2020-12-28",
+      "smallest_week": 112,
+      "stage": "replication",
+      "start": "2020-07-01",
+      "weeks": 13,
+      "year": 2020
+    },
+    {
+      "close": "2021-04-01",
+      "issuer_order": "2df23123df298b19a2bb97aa635cd552296719e857fa2451501af16e16626f84",
+      "issuers": 3562,
+      "settled": "2021-06-30",
+      "smallest_week": 210,
+      "stage": "primary",
+      "start": "2021-01-01",
+      "weeks": 13,
+      "year": 2021
+    },
+    {
+      "close": "2021-09-30",
+      "issuer_order": "65390753a61712678cd76241435fe3d713cd494be58f74517b38980f0f295f5d",
+      "issuers": 4141,
+      "settled": "2021-12-29",
+      "smallest_week": 215,
+      "stage": "replication",
+      "start": "2021-07-02",
+      "weeks": 13,
+      "year": 2021
+    },
+    {
+      "close": "2022-04-01",
+      "issuer_order": "fde64e0f2601fc2cc1121b773d036d36fd07d09dbbcb299ad5454d2bbd83cd9a",
+      "issuers": 5176,
+      "settled": "2022-06-30",
+      "smallest_week": 321,
+      "stage": "primary",
+      "start": "2022-01-01",
+      "weeks": 13,
+      "year": 2022
+    },
+    {
+      "close": "2022-09-30",
+      "issuer_order": "c675a78bc97261edadfde9d10d44eb5912c67fee7ba18d61e4974b1fe248d56f",
+      "issuers": 3709,
+      "settled": "2022-12-29",
+      "smallest_week": 197,
+      "stage": "replication",
+      "start": "2022-07-02",
+      "weeks": 13,
+      "year": 2022
+    }
+  ],
+  "production_authorized": false,
+  "source": "https://huggingface.co/datasets/weio-ops/sec-form-d/resolve/4c185803226e8adb1891935e8fa452e1a6d06357/data/offerings.csv.gz"
+}

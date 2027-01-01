@@ -1,0 +1,689 @@
+{
+  "report": {
+    "archive": "b41e49d0dd3ef0bfa34286c9c31023bae132e1bf2e1c8d5766a14850d1b3cff6",
+    "development": true,
+    "l5_verified": false,
+    "production_authorized": false,
+    "results": [
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.0413891928820268,
+            "hits": 64,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              8,
+              18
+            ],
+            "reply": "3026f40c12b32f9487a92690f568aa12d8f5ce4896645bad33d27e0a7c14d58d",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.0413891928820268,
+            "hits": 64,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              8,
+              18
+            ],
+            "reply": "3026f40c12b32f9487a92690f568aa12d8f5ce4896645bad33d27e0a7c14d58d",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.0413891928820268,
+            "hits": 64,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              8,
+              18
+            ],
+            "reply": "3026f40c12b32f9487a92690f568aa12d8f5ce4896645bad33d27e0a7c14d58d",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9247,
+        "input_sha256": "d1af89a5e2f0e55085a395544c2c5a4fb74a030355e8ee391baf7b8aec9eba55",
+        "seed": 7,
+        "train": 23342,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04142064881274184,
+            "hits": 61,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              20,
+              18
+            ],
+            "reply": "eb60f00a54130e873217841277132f8f0be402bcbff8767c1369a63f987311b1",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04142064881274184,
+            "hits": 61,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              20,
+              18
+            ],
+            "reply": "eb60f00a54130e873217841277132f8f0be402bcbff8767c1369a63f987311b1",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04139887242418945,
+            "hits": 58,
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              20,
+              21
+            ],
+            "reply": "b0cdea43e10f15ca4aa11c968f5fed14bb4920b5e74b4032c8b27042640b1db1",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9247,
+        "input_sha256": "7254751822ba53642e4cd57e2e2efcd56fe432b7cbafa9ff9ea5c6805973248d",
+        "seed": 17,
+        "train": 23337,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04136540783434334,
+            "hits": 63,
+            "program": [
+              0,
+              20,
+              16,
+              6,
+              20,
+              18,
+              5
+            ],
+            "reply": "fb85a56871368f2fa065861aa40e369bc0085f697b2225de1095e75200eead05",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04136540783434334,
+            "hits": 63,
+            "program": [
+              0,
+              20,
+              16,
+              6,
+              20,
+              18,
+              5
+            ],
+            "reply": "fb85a56871368f2fa065861aa40e369bc0085f697b2225de1095e75200eead05",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04136540783434334,
+            "hits": 63,
+            "program": [
+              0,
+              20,
+              16,
+              6,
+              20,
+              18,
+              5
+            ],
+            "reply": "fb85a56871368f2fa065861aa40e369bc0085f697b2225de1095e75200eead05",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9247,
+        "input_sha256": "01669442b5a495ae0e1653fdd99cdf397701c8a957a9c6492274777ec0322e4c",
+        "seed": 27,
+        "train": 23285,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0387038384308907,
+            "hits": 75,
+            "program": [
+              0,
+              22,
+              24,
+              8,
+              24,
+              16,
+              5
+            ],
+            "reply": "0647eb54b4382cd3322034054c205fb29a61f8bfcf79712123b3c4e97a140744",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0387038384308907,
+            "hits": 75,
+            "program": [
+              0,
+              22,
+              24,
+              8,
+              24,
+              16,
+              5
+            ],
+            "reply": "0647eb54b4382cd3322034054c205fb29a61f8bfcf79712123b3c4e97a140744",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03871138373914502,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              24,
+              16,
+              24,
+              7
+            ],
+            "reply": "0bce839d9cb59a8c67d011c891e639fa696fe80b93ac25bc76a877c0b3b65a18",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9275,
+        "input_sha256": "9f1590288d0a6adce2fb70328575cac8beee33063d9522170854cb0d8cf7d3cc",
+        "seed": 7,
+        "train": 24234,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038719833245622774,
+            "hits": 75,
+            "program": [
+              0,
+              22,
+              16,
+              24,
+              8,
+              24,
+              19
+            ],
+            "reply": "030fc9a73684881e03b976965f7ec96b8c5b6fbc0c841c87098f48179cc5637d",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038719833245622774,
+            "hits": 75,
+            "program": [
+              0,
+              22,
+              16,
+              24,
+              8,
+              24,
+              19
+            ],
+            "reply": "030fc9a73684881e03b976965f7ec96b8c5b6fbc0c841c87098f48179cc5637d",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03870627786309778,
+            "hits": 75,
+            "program": [
+              0,
+              22,
+              16,
+              24,
+              7
+            ],
+            "reply": "0210a912588db0f721472a9b15cc815f571fd76dd8a2994deeb67cc49ed0915e",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9275,
+        "input_sha256": "fe49e90f82565754fb005fc719e33ab8c8857e4e285434bf7db407f8d0f0bae6",
+        "seed": 17,
+        "train": 24225,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038699189566693715,
+            "hits": 74,
+            "program": [
+              0,
+              22,
+              8,
+              24,
+              16,
+              19,
+              16
+            ],
+            "reply": "0b98d0029ad9b7008a6024e1c4de9ca44d9c5e11f0e79b454733c16deaf494fd",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038699189566693715,
+            "hits": 74,
+            "program": [
+              0,
+              22,
+              8,
+              24,
+              16,
+              19,
+              16
+            ],
+            "reply": "0b98d0029ad9b7008a6024e1c4de9ca44d9c5e11f0e79b454733c16deaf494fd",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03868035035517417,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              16,
+              7
+            ],
+            "reply": "37ec80eae54e54c22a9ac73b55f3c894e233dd07ff2cef37c1b186f66f7bb330",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9275,
+        "input_sha256": "7f3c9360e8926a414a118f003306e0b2f4d948be49ba9e2ebe163d79333d0b91",
+        "seed": 27,
+        "train": 24174,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03819981588682364,
+            "hits": 74,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "6f5c0fcf5498e98acdcc6c4a762cf31f457405acfa84541a3bea02c812b398a9",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03819981588682364,
+            "hits": 74,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "6f5c0fcf5498e98acdcc6c4a762cf31f457405acfa84541a3bea02c812b398a9",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038203537481696234,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              5,
+              19,
+              19
+            ],
+            "reply": "215f3472a9736ed5cf210c02ed432100c2bff563814338c4912d1308a03e40ef",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9997,
+        "input_sha256": "e40cdcd3f16b07502689330160f14a6e5172d39d25138d4b24c1554d0efb09ad",
+        "seed": 7,
+        "train": 25015,
+        "year": 2025
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0382089259858429,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "8e179ddd911b6295a1a4d4e72fec80560650dfb30431e69229d826dd38dc822c",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0382089259858429,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "8e179ddd911b6295a1a4d4e72fec80560650dfb30431e69229d826dd38dc822c",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0382208993213661,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              19,
+              19,
+              19
+            ],
+            "reply": "1317a6a6e63e8a44a051210c56f46782c87ce1832401507d8f09d3b090200963",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9997,
+        "input_sha256": "7d4250c279ace60c2ae17a7fae7ebcfd25b041bd014555f6228ae00ce9c5d5ef",
+        "seed": 17,
+        "train": 25005,
+        "year": 2025
+      },
+      {
+        "arms": {
+          "indexed": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038195643990860874,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "8564019e1da52f02a90e0123730f5325fd2de97607e14488bc71a950d846d7b8",
+            "verdict": "hold"
+          },
+          "reference": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038195643990860874,
+            "hits": 72,
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "reply": "8564019e1da52f02a90e0123730f5325fd2de97607e14488bc71a950d846d7b8",
+            "verdict": "hold"
+          },
+          "robust": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03822334380127126,
+            "hits": 79,
+            "program": [
+              0,
+              22,
+              24,
+              22
+            ],
+            "reply": "d5f8a6d1c9aa1d38fd267a4e572af504e77975b625d75421e86b6aa201808d7b",
+            "verdict": "hold"
+          }
+        },
+        "cases": 9997,
+        "input_sha256": "6ea1a934e2f10f55d7cdb74ff430f96ec9e6d166aed4e92ea42ae1c95f81f32d",
+        "seed": 27,
+        "train": 24943,
+        "year": 2025
+      }
+    ],
+    "schema": "optimizer-dev/v1",
+    "source": "https://huggingface.co/datasets/weio-ops/sec-form-d/resolve/4c185803226e8adb1891935e8fa452e1a6d06357/data/offerings.csv.gz",
+    "versions": {
+      "LLM-KEE/Cargo.lock": "e11479182f9a56005d903961c0e7f2a7db7441ab64622f46dffca8bdaf02ff7a",
+      "LLM-KEE/Cargo.toml": "c9a73f3ba39781796d56f22e3bc2a5f9ce3e3de1dd1e6a59cb062ba594549571",
+      "LLM-KEE/src/bin/kee-adaptive.rs": "26369953f710d54692dad9d52162401bd1ac6c2ac64e2a6367dc12253552f4e6",
+      "LLM-KEE/src/bin/kee-optimizer.rs": "f54cfb4e58dc16e9ded586fe6c5efe8acb99979ef8550bae5ce1d7bbc8463534",
+      "LLM-Runner/tools/paired_optimizer.py": "f9f26bb3a0ed49e6a979d91051c2c9c940fe4695307934f1f7df7d1e7545a368",
+      "NOX/tools/operations/adaptive_accept.py": "503b232cb0b876f4fc25ef9bd357efd1e4a4488a1cbe07342c4e8b33b1cfad70",
+      "NOX/tools/operations/disclosure_accept.py": "0daa3b825e4ec0ec208f043d522e486b3e762bc65c193fa34c71fb25b3ec2491",
+      "PERFIT-Bench/formd_history.py": "b1f289ebe14e8a962b4e5601f4c7a47c210518453c0869b85d95933bad65d978",
+      "PERFIT-Bench/formd_panel.py": "2b3c82c02f2a36215503848087bed7c2620b6553448d31ccc0a4aa5e6a123566",
+      "PERFITRSI/tools/meta_gate.py": "911b0086a5021bcd323bc8f6e056dd585e50df4fdc7dd8fd45809cf79dc632bb"
+    }
+  },
+  "timing_samples": [
+    {
+      "indexed": {
+        "runner_review_cpu_us": 4953158,
+        "worker_cpu_us": 606375
+      },
+      "reference": {
+        "runner_review_cpu_us": 4954057,
+        "worker_cpu_us": 5229176
+      },
+      "robust": {
+        "runner_review_cpu_us": 3956416,
+        "worker_cpu_us": 578394
+      }
+    },
+    {
+      "indexed": {
+        "runner_review_cpu_us": 4708375,
+        "worker_cpu_us": 587508
+      },
+      "reference": {
+        "runner_review_cpu_us": 4649307,
+        "worker_cpu_us": 4858458
+      },
+      "robust": {
+        "runner_review_cpu_us": 3959588,
+        "worker_cpu_us": 586735
+      }
+    }
+  ]
+}

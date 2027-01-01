@@ -1,0 +1,644 @@
+{
+  "body": {
+    "archive": "b41e49d0dd3ef0bfa34286c9c31023bae132e1bf2e1c8d5766a14850d1b3cff6",
+    "cpu_limit_us_per_arm": 120000000,
+    "development": true,
+    "l5_verified": false,
+    "production_authorized": false,
+    "results": [
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04138777108129081,
+            "expansions": 144,
+            "hits": 65,
+            "output": "40c55b5b8e6b9bb713e6320e3b67fa26b64c6745112bc482856074bc346eadfa",
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              18,
+              8,
+              6
+            ],
+            "verdict": "hold",
+            "width": 2
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.0413891928820268,
+            "expansions": 144,
+            "hits": 64,
+            "output": "8c3848a1fbec9514cb9b627046b0d151190bcd3ee58536a80d900a643e230cb0",
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              8,
+              18
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9247,
+        "chain": "8e971ba197363e2b6b0c7d54ecdb2db1442289ce737cb6e4039f512d9bae36eb",
+        "feedback": null,
+        "input_sha256": "d1af89a5e2f0e55085a395544c2c5a4fb74a030355e8ee391baf7b8aec9eba55",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [],
+        "seed": 7,
+        "train": 23342,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.0414100033061769,
+            "expansions": 144,
+            "hits": 63,
+            "output": "431847783540ff982ecaf8e9b52cfe075080c307314100285ff397f97c4f70a8",
+            "program": [
+              0,
+              16,
+              20,
+              18,
+              18,
+              9,
+              6
+            ],
+            "verdict": "hold",
+            "width": 2
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04142064881274184,
+            "expansions": 144,
+            "hits": 61,
+            "output": "181fb06e3e65379ccd867f35edcd7b2228a7e851de97e7c156b0db9739629473",
+            "program": [
+              0,
+              20,
+              16,
+              18,
+              6,
+              20,
+              18
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9247,
+        "chain": "6e08cc6b813cfb65c521c0788a20661fededbb690c44a2b603c7a1e65307fd54",
+        "feedback": null,
+        "input_sha256": "7254751822ba53642e4cd57e2e2efcd56fe432b7cbafa9ff9ea5c6805973248d",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [],
+        "seed": 17,
+        "train": 23337,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04134645731850261,
+            "expansions": 144,
+            "hits": 63,
+            "output": "8b417c864bd50f93a4074e4c9069f0d75b04b127875485a504619a4c7aae99b3",
+            "program": [
+              0,
+              16,
+              20,
+              5,
+              18,
+              6,
+              9
+            ],
+            "verdict": "hold",
+            "width": 2
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "prior_brier",
+              "parent_paired",
+              "parent_brier",
+              "matched_paired",
+              "matched_brier"
+            ],
+            "brier": 0.04136540783434334,
+            "expansions": 144,
+            "hits": 63,
+            "output": "f8f1a544a06382ace38b89f8633485d8f2dfd1c9da7a60dfd004e019d399603c",
+            "program": [
+              0,
+              20,
+              16,
+              6,
+              20,
+              18,
+              5
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9247,
+        "chain": "be0901e245b08de954bb690ca6c511d30f7eedc80b7d80a32be0718145e25bf6",
+        "feedback": null,
+        "input_sha256": "01669442b5a495ae0e1653fdd99cdf397701c8a957a9c6492274777ec0322e4c",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [],
+        "seed": 27,
+        "train": 23285,
+        "year": 2023
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038707222461147425,
+            "expansions": 143,
+            "hits": 75,
+            "output": "7634f84a369e6b59a46f821622ed2402661c5e021eda453cb8e4adc1b0d4fbd7",
+            "program": [
+              0,
+              22,
+              12,
+              8,
+              24,
+              16,
+              5
+            ],
+            "verdict": "hold",
+            "width": 3
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0387038384308907,
+            "expansions": 143,
+            "hits": 75,
+            "output": "99e976a1d6d330e8f3bbace7ff56dda84356790cc950edc108d3d60b7000de63",
+            "program": [
+              0,
+              22,
+              24,
+              8,
+              24,
+              16,
+              5
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9275,
+        "chain": "ae0b832f4e0760369e7fcb6f960302f0a2438857df8cdaacdde2726ee9b3eb5b",
+        "feedback": "8e971ba197363e2b6b0c7d54ecdb2db1442289ce737cb6e4039f512d9bae36eb",
+        "input_sha256": "3e99b4c453030886a2a0fcf327084333ff25b0d09c61d49c73036a8b2de5916e",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            20,
+            16,
+            18,
+            18,
+            8,
+            6
+          ]
+        ],
+        "seed": 7,
+        "train": 24234,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038752864178323986,
+            "expansions": 143,
+            "hits": 74,
+            "output": "681684a10306d36ab1824c075fa79ce8292efebc7ed10a3b40596cd03035a617",
+            "program": [
+              0,
+              18,
+              22,
+              16,
+              24,
+              24,
+              19
+            ],
+            "verdict": "hold",
+            "width": 3
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038719833245622774,
+            "expansions": 143,
+            "hits": 75,
+            "output": "f2aa63c54c1d94a03bf5f8155d3fa4db98028aabf230b9341dffa775d473b13d",
+            "program": [
+              0,
+              22,
+              16,
+              24,
+              8,
+              24,
+              19
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9275,
+        "chain": "e0b8f44ef655b256e2d4b70f8d5b812c180a4ab1e4dcffd7f7f92ee8b1f73222",
+        "feedback": "6e08cc6b813cfb65c521c0788a20661fededbb690c44a2b603c7a1e65307fd54",
+        "input_sha256": "08bfcda54da016414de8536cbf04d4ae412e51f019120774b442d72be2856072",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            16,
+            20,
+            18,
+            18,
+            9,
+            6
+          ]
+        ],
+        "seed": 17,
+        "train": 24225,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038737663694839934,
+            "expansions": 143,
+            "hits": 73,
+            "output": "c9afe2c61e074ca084ed84cf39d8049875667077db03a51e5c63f6f5ff1b770a",
+            "program": [
+              0,
+              18,
+              22,
+              16,
+              24,
+              16,
+              5
+            ],
+            "verdict": "hold",
+            "width": 3
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038699189566693715,
+            "expansions": 143,
+            "hits": 74,
+            "output": "af5c3cdf59e967cd2c6598609f66b67ee4662338b1bed422bbda536e1100c5fc",
+            "program": [
+              0,
+              22,
+              8,
+              24,
+              16,
+              19,
+              16
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9275,
+        "chain": "29384f61aa48baff37eff93e7eaba5f127daddcafd70ef7b1d5d7ae5c8c2c947",
+        "feedback": "be0901e245b08de954bb690ca6c511d30f7eedc80b7d80a32be0718145e25bf6",
+        "input_sha256": "c57a39a9728cb4c8b214cca75069152b310317e6c88924bdc06fac9c761dcba2",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            16,
+            20,
+            5,
+            18,
+            6,
+            9
+          ]
+        ],
+        "seed": 27,
+        "train": 24174,
+        "year": 2024
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038193394109223754,
+            "expansions": 142,
+            "hits": 76,
+            "output": "7e2fdb625e1a391f5cca89406f18f662ae778b5dc17b8b324459b40f42555970",
+            "program": [
+              0,
+              16,
+              10,
+              2,
+              5,
+              5,
+              19
+            ],
+            "verdict": "hold",
+            "width": 4
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03819335607126674,
+            "expansions": 142,
+            "hits": 76,
+            "output": "a33a2bc2ae0f6f8695f72270e571e2f9e8f9b6df3adc79521f504ded712e053e",
+            "program": [
+              0,
+              16,
+              22,
+              5,
+              5,
+              19,
+              19
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9997,
+        "chain": "77647ea2d625cd2de058edb1cf30f3de7648d38e58fe1caf24d21c3db0da598b",
+        "feedback": "ae0b832f4e0760369e7fcb6f960302f0a2438857df8cdaacdde2726ee9b3eb5b",
+        "input_sha256": "e396312bb9b6466c0a736a9851921307d634e32951934cc03a949f4193f02d38",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            20,
+            16,
+            18,
+            18,
+            8,
+            6
+          ],
+          [
+            0,
+            22,
+            12,
+            8,
+            24,
+            16,
+            5
+          ]
+        ],
+        "seed": 7,
+        "train": 25015,
+        "year": 2025
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.03821311785947971,
+            "expansions": 118,
+            "hits": 74,
+            "output": "dfe11c2a052b88ad2b914a687f7fec24e4ae645eeaba1cbc465fe37cb527b6c7",
+            "program": [
+              0,
+              22,
+              7,
+              19,
+              5
+            ],
+            "verdict": "hold",
+            "width": 4
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.0382089259858429,
+            "expansions": 142,
+            "hits": 72,
+            "output": "2b3409843c1ab7fca72e2696ed0c9b01675755dcb39c27683215665bcf337fe7",
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9997,
+        "chain": "ca9888b117d5885476f93c382c9654918102006e8becde9fcaa445f23fced64d",
+        "feedback": "e0b8f44ef655b256e2d4b70f8d5b812c180a4ab1e4dcffd7f7f92ee8b1f73222",
+        "input_sha256": "b7d3b8db36b74b1fff68acbae5f29e921ab82d52acff8d4213f6b4cdf1fda4b7",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            16,
+            20,
+            18,
+            18,
+            9,
+            6
+          ],
+          [
+            0,
+            18,
+            22,
+            16,
+            24,
+            24,
+            19
+          ]
+        ],
+        "seed": 17,
+        "train": 25005,
+        "year": 2025
+      },
+      {
+        "arms": {
+          "branch": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038193879142466414,
+            "expansions": 142,
+            "hits": 75,
+            "output": "44537ab20f0a1520cccb3c4827ed4137d931789bf4626870995ad14f0ff43c69",
+            "program": [
+              0,
+              22,
+              5,
+              10,
+              5,
+              5,
+              19
+            ],
+            "verdict": "hold",
+            "width": 4
+          },
+          "greedy": {
+            "blockers": [
+              "prior_paired",
+              "parent_paired",
+              "matched_paired"
+            ],
+            "brier": 0.038195643990860874,
+            "expansions": 142,
+            "hits": 72,
+            "output": "b404a8f2202d9446af38f03d57a774052abdc3ed33ed2901f3e03231ddb1990a",
+            "program": [
+              0,
+              22,
+              17,
+              19,
+              19,
+              19,
+              19
+            ],
+            "verdict": "hold",
+            "width": 1
+          }
+        },
+        "cases": 9997,
+        "chain": "967ade85992230891fd7b20fee35b0b579217bc2a957fd013f07e2754614b8e0",
+        "feedback": "29384f61aa48baff37eff93e7eaba5f127daddcafd70ef7b1d5d7ae5c8c2c947",
+        "input_sha256": "bf49c30667205095bc62a3e9202402b2aad377a69607f802d0d1c204675571b8",
+        "plan": "115dd8e99f80a64cb40d0e89b31fb3a4131645f38abd9b880246b8b8a8ed1913",
+        "rejected": [
+          [
+            0,
+            16,
+            20,
+            5,
+            18,
+            6,
+            9
+          ],
+          [
+            0,
+            18,
+            22,
+            16,
+            24,
+            16,
+            5
+          ]
+        ],
+        "seed": 27,
+        "train": 24943,
+        "year": 2025
+      }
+    ],
+    "schema": "branch-dev/v1",
+    "source": "https://huggingface.co/datasets/weio-ops/sec-form-d/resolve/4c185803226e8adb1891935e8fa452e1a6d06357/data/offerings.csv.gz",
+    "versions": {
+      "LLM-KEE/Cargo.lock": "e11479182f9a56005d903961c0e7f2a7db7441ab64622f46dffca8bdaf02ff7a",
+      "LLM-KEE/Cargo.toml": "c9a73f3ba39781796d56f22e3bc2a5f9ce3e3de1dd1e6a59cb062ba594549571",
+      "LLM-KEE/src/bin/kee-branch.rs": "6bb8d6f2a9f79feff6f7f5d3c760af9d39556bfbbbdde6e2a65cabaa3d45a469",
+      "LLM-KG/tools/outcome_graph.py": "8872a407a830b929aa2bec4f4f3ef9c894e5030c841a091ffd6c2e24b5f08675",
+      "LLM-MemShare/tools/strategy_grants.py": "92f6c69bb307e0a66912bca82caf955ca6da402a000fed98c9aaf42d0a0d1068",
+      "LLM-Runner/tools/branch_review.py": "d64a956fc2e693544d1571b90d9010779c3126b36c290fa29ad95ba060735331",
+      "LLM-Runner/tools/paired_optimizer.py": "f9f26bb3a0ed49e6a979d91051c2c9c940fe4695307934f1f7df7d1e7545a368",
+      "NOX/tools/operations/adaptive_accept.py": "503b232cb0b876f4fc25ef9bd357efd1e4a4488a1cbe07342c4e8b33b1cfad70",
+      "NOX/tools/operations/disclosure_accept.py": "0daa3b825e4ec0ec208f043d522e486b3e762bc65c193fa34c71fb25b3ec2491",
+      "PERFIT-Bench/formd_history.py": "b1f289ebe14e8a962b4e5601f4c7a47c210518453c0869b85d95933bad65d978",
+      "PERFIT-Bench/formd_panel.py": "2b3c82c02f2a36215503848087bed7c2620b6553448d31ccc0a4aa5e6a123566",
+      "PERFITRSI/tools/meta_gate.py": "911b0086a5021bcd323bc8f6e056dd585e50df4fdc7dd8fd45809cf79dc632bb"
+    }
+  },
+  "receipt": "8aca7c02e8c4b63707dc14dd18c7398818a8a8810f92092598f29da8495864ee"
+}
