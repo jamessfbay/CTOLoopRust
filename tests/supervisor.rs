@@ -1319,6 +1319,69 @@ fn interrupted_direct_turn_cleans_up_its_status_after_restart() -> Result<()> {
 }
 
 #[test]
+fn native_main_progress_counts_started_agents_once() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(
+        f.at("config.toml"),
+        CONFIG.replace(
+            "enabled = true",
+            "enabled = true\ndirect_master = true\nnative_codex = true",
+        ),
+    )?;
+    fs::write(f.at("bin/codex"), include_str!("fixtures/codex-app"))?;
+    fs::write(f.at("agent-progress"), "")?;
+    fs::write(
+        f.at("telegram-inbox"),
+        json!([{"update_id":1,"message":{
+            "message_id":1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"test"
+        }}])
+        .to_string(),
+    )?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let show = |stage: &str| -> Result<()> {
+        for _ in 0..100 {
+            if db.execute(
+                "UPDATE supervisor_progress SET next_at=0 WHERE stage=? AND final_notice IS NULL",
+                [stage],
+            )? == 1
+            {
+                return f.once("telegram");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        anyhow::bail!("missing Main progress stage: {stage}")
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(|| f.once("supervise"));
+        show("处理请求")?;
+        let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
+        assert!(first["text"]
+            .as_str()
+            .unwrap()
+            .contains("Agent 1 个（主 1 · 子 0）"));
+        fs::write(f.at("spawn-agents"), "")?;
+        show("查看工作树状态")?;
+        let edited: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-edited"))?)?;
+        assert_eq!(edited["message_id"], 707);
+        assert!(edited["text"]
+            .as_str()
+            .unwrap()
+            .contains("Agent 3 个（主 1 · 子 2）"));
+        fs::write(f.at("finish"), "")?;
+        worker.join().unwrap()
+    })?;
+    f.once("telegram")?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_started_agents", [], |r| {
+            r.get::<_, i64>(0)
+        })?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn direct_progress_edits_one_silent_message_then_removes_only_it() -> Result<()> {
     let f = Fixture::new()?;
     fs::write(

@@ -86,6 +86,7 @@ With `direct_master = true`, the poller handles `/sessions`, `/close` and `/canc
 
 After a valid Allow or Decline click, Telegram removes only the corresponding Codex permission prompt. The button acknowledgement and execution result are independent of deletion; transient deletion failures are retried without replaying the authorization.
 
+- With native Codex, the Telegram Main progress message shows one main agent and the cumulative number of distinct sub-agents reported by the current turn. The bot edits the same message as Codex starts sub-agents.
 - `/sessions` lists this operator's active Telegram and Issue Main turns, elapsed time, progress, thread suffix if known and the number of queued Issues. It excludes idle threads, native sub-agents and unrelated CLI sessions.
 - `/close` shows a five-minute menu. Each button stops one specific run. `/close S12` uses the same run handle; `/close main` and `/close #4` target the current private or Issue turn respectively. A completed run handle is never reassigned.
 - Stopping interrupts the current Codex process, not the supervisor. It does not erase history, close GitHub Issues, discard queued chat messages or undo edits. A subsequent message resumes the private conversation. Wait for the final stop notice; active publications cannot be stopped from the menu.

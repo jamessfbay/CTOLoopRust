@@ -52,6 +52,21 @@ fn projected(method: &str, item: &Value) -> Option<Value> {
     )
 }
 
+fn spawned_agents<'a>(method: &str, item: &'a Value) -> impl Iterator<Item = &'a str> {
+    let activity = (item["type"] == "subAgentActivity" && item["kind"] == "started")
+        .then(|| item["agentThreadId"].as_str())
+        .flatten();
+    let receivers = (method == "item/completed"
+        && item["type"] == "collabAgentToolCall"
+        && item["tool"] == "spawnAgent"
+        && item["status"] == "completed")
+        .then(|| item["receiverThreadIds"].as_array())
+        .flatten();
+    activity
+        .into_iter()
+        .chain(receivers.into_iter().flatten().filter_map(Value::as_str))
+}
+
 fn read_events(out: std::process::ChildStdout, tx: mpsc::SyncSender<Value>) {
     let mut reader = BufReader::new(out);
     let mut bytes = Vec::new();
@@ -429,6 +444,13 @@ pub(super) fn run(
             }
             if let Some(event) = projected(method, item) {
                 observe(event);
+            }
+            if let Some(d) = direct.as_ref() {
+                for id in spawned_agents(method, item) {
+                    if id != thread_id && codex::valid_uuid(id) {
+                        d.progress.record_agent_start(id);
+                    }
+                }
             }
         }
     }

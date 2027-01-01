@@ -39,6 +39,35 @@ assert turn["method"] == "turn/start"
 send(id=3, result={"turn":{"id":"turn"}})
 send(method="turn/completed",params={"threadId":"child","turn":{"id":"turn","status":"completed"}})
 params = {"threadId":thread,"turnId":"turn","itemId":"cmd1","command":"curl -I https://example.org","cwd":"/test"}
+if (root / "agent-progress").exists():
+    def wait_for_file(name):
+        for _ in range(200):
+            if (root / name).exists():
+                return
+            time.sleep(.05)
+        raise TimeoutError(name)
+
+    def item_event(method, item, turn_id="turn"):
+        send(method=f"item/{method}", params={"threadId":thread,"turnId":turn_id,"item":item})
+
+    wait_for_file("spawn-agents")
+    first = "01930000-0000-7000-8000-000000000101"
+    second = "01930000-0000-7000-8000-000000000102"
+    excluded = "01930000-0000-7000-8000-000000000103"
+    activity = {"type":"subAgentActivity","kind":"started","id":"spawn","agentThreadId":first}
+    item_event("started", activity)
+    item_event("completed", activity)
+    item_event("started", dict(activity, agentThreadId=excluded), turn_id="previous")
+    spawn = {"type":"collabAgentToolCall","tool":"spawnAgent","status":"completed",
+             "id":"tool","receiverThreadIds":[first, second]}
+    item_event("completed", spawn)
+    item_event("completed", dict(spawn, status="failed", receiverThreadIds=[excluded]))
+    item_event("completed", dict(activity, kind="completed"))
+    item_event("completed", {"type":"commandExecution","id":"observed","command":"git status"})
+    wait_for_file("finish")
+    item_event("completed", {"type":"agentMessage","phase":"final_answer","text":"agent progress complete"})
+    send(method="turn/completed",params={"threadId":thread,"turn":{"id":"turn","status":"completed"}})
+    sys.exit()
 if pool:
     text = turn["params"]["input"][0]["text"]
     key = "chat" if text == "chat" else str(json.loads(text)["issue"])

@@ -81,6 +81,20 @@ pub(super) struct Observer<'a> {
 }
 
 impl<'a> Observer<'a> {
+    pub(super) fn record_agent_start(&self, thread: &str) {
+        if self
+            .db
+            .execute(
+                "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread)
+             SELECT id,?1 FROM supervisor_progress WHERE id=?2 AND final_notice IS NULL",
+                params![thread, self.id],
+            )
+            .is_err()
+        {
+            eprintln!("Codex agent count update unavailable");
+        }
+    }
+
     pub fn observe(&mut self, event: &Value) {
         if let Some(text) = commentary(event) {
             save_commentary(self.db, self.id, &text);

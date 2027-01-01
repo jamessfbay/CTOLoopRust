@@ -28,7 +28,8 @@ impl Bot<'_> {
             [self.id],
         )?;
         let mut stmt = db.prepare(
-            "SELECT p.id,p.owner,p.message_id,p.final_notice IS NOT NULL,p.started,p.stage,p.operations,i.title,i.stage,c.body
+            "SELECT p.id,p.owner,p.message_id,p.final_notice IS NOT NULL,p.started,p.stage,p.operations,i.title,i.stage,c.body,
+                    (SELECT count(*) FROM supervisor_started_agents a WHERE a.progress_id=p.id)
              FROM supervisor_progress p LEFT JOIN supervisor_issue_progress i ON i.progress_id=p.id
              LEFT JOIN supervisor_commentary c ON c.progress_id=p.id
              WHERE p.bot=? AND p.next_at<=?
@@ -49,7 +50,18 @@ impl Bot<'_> {
                         format!("{title}\n{stage} · 已处理 {operations} 项操作 · {time}")
                     }
                     Some(title) => format!("{title}\n{time}"),
-                    None => format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作"),
+                    None => {
+                        let mut text =
+                            format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作");
+                        if self.service.cfg.supervisor.native_codex {
+                            let children: i64 = r.get(10)?;
+                            text.push_str(&format!(
+                                "\n本轮已启动 Agent {} 个（主 1 · 子 {children}）",
+                                1 + children
+                            ));
+                        }
+                        text
+                    }
                 };
                 if let Some(body) = r.get::<_, Option<String>>(9)? {
                     text.push_str("\n\n");
