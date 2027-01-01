@@ -1,49 +1,49 @@
-# 按失败阶段改写学习规则
+# Rewriting learning rules at failing stages
 
-**历史开发回放中，连续三轮同时提高预期命中、降低预测误差。独立验收仍为 0/3。** 计算量折算后的收益逐轮下降，缩小训练集后效果不稳定。保留现有生产策略。
+**Historical development replay raised expected hits and lowered prediction error in three consecutive rounds. Independent acceptance remains 0/3.** Gains per unit of computation fell each round. Smaller training sets produced unstable results. Keep the production policy unchanged.
 
-本次使用 [上一轮](PREFERENCE_TRIAL.md) 同一组 2023–2025 年的 28,519 条开发样本。每周选择前 10%，同分按比例分摊，目标为同一发行人是否在观察周后 90 天内提交 D/A。命中反映申报工作量。数据来源、授权和披露日期限制见[披露研究](DISCLOSURE_TRIAL.md)。没有开启 2016–2018 或 2020–2022 保留评测。没有新增 Qwen 训练或线上模型调用。这是独立的 Rust 学习器实验分支。
+Reuse the [previous round's](PREFERENCE_TRIAL.md) 28,519 development examples from 2023–2025. Select the top 10% weekly with fractional ties. Predict whether the same issuer files D/A within 90 days after observation week. Hits reflect filing workload. See the [disclosure study](DISCLOSURE_TRIAL.md) for provenance, permissions and date limitations. The 2016–2018 and 2020–2022 holdouts remained closed. This separate Rust learner branch added no Qwen training or online calls.
 
-## 发生了什么改变
+## Changes
 
-LLM-KEE 的 `src/bin/kee-residual.rs` 从行业先验起步，按六步程序拟合剩余误差。每步比较 11 个字段。可以按字段本身、同行业、上一步选中的字段分组。评估纠正量时先扣除当前行自己的残差，选定字段后用完整训练组估计更新。参数控制分组、平滑强度和步长。早先步骤和行业先验仍用训练折拟合，最终评价使用分离的发行人。
+LLM-KEE's `src/bin/kee-residual.rs` starts from an industry prior and fits residuals in six steps. Each compares 11 fields grouped alone, within industry or by the previous winning field. Remove the current row's residual when evaluating corrections, then estimate the selected update using the whole training group. Parameters control grouping, smoothing and step size. Earlier steps and industry priors still fit the training fold. Final evaluation uses separate issuers.
 
-每轮先用前四个已结算半年度中的前两个诊断各步误差，优先改写最差步骤。某一步在两期都使误差上升时，继续改写下一个步骤。由此产生六种改写。后两个半年度为练习期，两项累计收益都严格超过父代的改写才入围，先比命中再比误差降幅。无合格者保留父代。年度回放结果不回传给学习器，三轮程序和预测全部冻结后再计算年度成绩。
+In each round diagnose step errors on the first two of four settled half-years. Rewrite the worst step first and also target the following step if both periods worsened. Generate six rewrites. Practice on the last two half-years. Require strict cumulative gains over the parent on both metrics. Rank by hits then error reduction and retain the parent if none qualify. Withhold annual results until all three programs and predictions are frozen.
 
-被继承的程序决定下一轮怎样拟合和纠正误差。外层生成六种改写的规则保持固定。第一轮把第六步改为按上一步字段分组，第二轮对第四步做同样修改，第三轮把第一步步长从 1/2 降为 1/4。第三轮有六套不同的完整预测向量。第一步尚无已选字段，两个条件分组都落到行业，因此七个程序中一对输出相同。
+The inherited program governs subsequent fitting and correction. The outer six-rewrite generator stays fixed. Round one grouped step six by the previous field. Round two did the same at step four. Round three reduced the first step from 1/2 to 1/4. Seven programs produced six distinct vectors in round three because both conditional groupings default to industry before any field is selected.
 
-## 同年配对结果
+## Same-year pairs
 
-全局队列，年度评分各 39 周。父代与子代从相同先验、训练数据和查询出发。每个程序都运行六步，每步扫描 11 个字段。重置对照每轮都从初始程序重新搜索，使用同样的两期诊断、两期练习、六个提案和同样的历史数据。第一年两个搜索起点一致。
+Score 39 weeks annually with a global queue. Parent and child share priors, training data and queries. Each program scans 11 fields at each of six steps. Reset repeats search from the original program with the same two diagnostic periods, two practice periods, six proposals and history. The searches start identically in year one.
 
-| 开发年份 | 父代 → 子代命中 | 命中差 | Brier 降幅 ×10⁶ | 命中改善 / 退步周数 | 继承相对重置的命中差 |
+| Development year | Parent → child hits | Hit change | Brier reduction ×10⁶ | Weeks improved / regressed | Inheritance minus reset hits |
 |---|---:|---:|---:|---:|---:|
 | 2023 | 59.50 → 62.17 | +2.67 | +29.010 | 9 / 8 | 0 |
 | 2024 | 80.50 → 84.00 | +3.50 | +3.066 | 11 / 11 | +1.57 |
 | 2025 | 90.83 → 92.33 | +1.50 | +106.482 | 11 / 12 | +15.33 |
 
-相对直接父代，排除平局的单侧周符号检验尾概率依次约为 0.500、0.584、0.661。周次可能相关，且开发数据反复使用，没有统计显著的持续优势。缩减最终拟合样本至 25%、50%、75%，按发行人哈希在各期轮换四组，保留已选程序。36 个重叠对照中仅 11 个同时提高命中和降低 Brier，各轮分别为 5、2、4 个。该诊断保留了完整练习历史，不能视作整个学习过程只使用这些标签。
+One-sided weekly sign-test tail probabilities excluding ties against each direct parent were approximately 0.500, 0.584 and 0.661. Weeks may correlate and development data recurs. No significant sustained advantage emerged. Reduce final fitting to 25%, 50% and 75% with four issuer-hash rotations per period and fixed chosen programs. Only 11 of 36 overlapping comparisons improved hits and Brier together, split 5, 2 and 4 by round. Selection still used full practice history.
 
-## 效率和验证边界
+## Efficiency and verification limits
 
-Rust 在同次请求内复用字段分组和相同程序前缀，到下一个数据批次即清空。优化前两次三轮调用共耗时分别为 3.434 和 3.145 秒，优化后为 1.469 和 1.493 秒。只计主实验子进程调用，含通信，排除数据加载、独立复算、重置和压力测试。计时有主机波动。优化前后完整决策轨迹、预测摘要、重置对照、压力测试与评分一致。
+Rust reuses field groupings and common prefixes within a request, clearing them at the next batch. Two three-round runs took 3.434 and 3.145 seconds before optimization and 1.469 and 1.493 afterward. Times cover main subprocess calls and communication, excluding loading, independent recomputation, reset and stress tests. Host timing varies. Full decision traces, prediction digests, reset controls, stress tests and scores matched before and after.
 
-| 年份 | 名义字段与训练行组合数 | 共享后组合数 | 共享后每百万组合的新增命中 |
+| Year | Nominal field-row combinations | After sharing | Extra hits per million shared-work combinations |
 |---|---:|---:|---:|
 | 2023 | 31,613,406 | 9,596,796 | 0.278 |
 | 2024 | 38,865,816 | 22,581,218 | 0.155 |
 | 2025 | 40,848,192 | 39,979,599 | 0.038 |
 
-上表按拟合阶段的候选字段数乘训练行数累计，包括失败的提案与本地对照。第三轮改写第一步，候选间能共享的计算最少。该计数省略了分组建表、查询、验收等工作，也没有付费凭证。NOX 的正式效率用签证增益除以候选数和实付成本之和，要求有效基线及三次连续的总效率和每案例效率提升。此次没有独立保管的未见数据、签证和计费记录，也没有生产模型、数据库和验收服务的连续证据或真实发布、回滚结果。
+Sum candidate fields × training rows during fitting, including failed proposals and local controls. Rewriting step one in round three minimized reusable work. Counts omit group construction, queries and acceptance, with no payment receipts. NOX formal efficiency divides attested gains by candidate count plus actual cost. It requires a valid baseline and three consecutive increases in total and per-case efficiency. This study lacks independently held unseen data, attestations, billing, continuous production model, database and acceptance-service evidence, and live release or rollback results.
 
-## 本地复现
+## Local reproduction
 
-使用相邻 LLM-KEE、NOX 和 PERFIT-Bench 仓库、本地缓存的 Form D 数据、Rust 工具链和 NumPy。CTOLoopRust 下运行以下命令。
+Use sibling LLM-KEE, NOX and PERFIT-Bench, cached Form D data, Rust and NumPy. Run from CTOLoopRust.
 
 ```bash
 bash scripts/check-residual.sh
 ```
 
-`tools/residual_trial.py` 写入冻结记录。`NOX/tools/operations/residual_review.py` 在另一个本地进程用 NumPy 重建所有步骤与候选、对比日志，再评分。数据处理与评分函数共享，属于本地复核。重置和压力诊断只读取冻结方案。测试覆盖无收益保留父代、反转年度标签不改变选择、字段缓存一致性和拒绝伪造验收状态。
+`tools/residual_trial.py` writes frozen records. A separate local NumPy process in `NOX/tools/operations/residual_review.py` reconstructs every step and candidate and checks logs before scoring. Data handling and scoring remain shared. Reset and stress diagnostics consume only frozen plans. Tests cover retaining parents without gains, reversing annual labels without changing selection, consistent caches and rejecting forged acceptance.
 
-本次优化后主报告 `target/residual.lz5d4vzi/frozen.json` 的 SHA-256 为 `53e6a2b88ef293d5a80deeabf053a000760bc32e04d030c1548810d3123da474`。摘要包含本地二进制版本。再次运行主实验的冻结文件逐字节相同。完整复现目录可传给 `tests/check_residual.py` 比较，时间不纳入相等判断。
+The optimized report `target/residual.lz5d4vzi/frozen.json` has SHA-256 `53e6a2b88ef293d5a80deeabf053a000760bc32e04d030c1548810d3123da474` including local binary versions. Repeating the main experiment yielded an identical file byte for byte. Compare reproduction directories with `tests/check_residual.py` excluding timings.

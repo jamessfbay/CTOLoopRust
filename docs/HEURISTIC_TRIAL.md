@@ -1,35 +1,35 @@
-# 让历史反馈选择筛选规则
+# Choosing screening rules from historical feedback
 
-本地开发实验沿用[上一轮](REWRITE_TRIAL.md)的 Form D 数据和候选生成器。目标是提高每周排在前 10% 的样本中，90 天内出现后续修订申报的命中数，同时降低概率预测的 Brier 误差。命中数在同分边界按比例分配，不等于新增客户数。
+This local experiment reuses [prior](REWRITE_TRIAL.md) Form D data and candidate generation. Increase expected amendment filings within 90 days among the weekly top 10% while reducing Brier error. Fractional ties count expected filings, not new customers.
 
-## 学习了什么
+## What the selector learned
 
-LLM-KEE 的 Rust 程序 `kee-selector` 在四种排序规则中选择一种。等权规则将命中和误差改善量的名次相加，另外三条规则分别优先考虑命中、误差和两项中较差的名次。规则同分时按预设顺序选取，等权在先。
+LLM-KEE's Rust `kee-selector` chooses among four ranking rules. Equal weighting adds ranks for hit and error gains. Alternatives prioritize hits, error or the worse rank. Break ties in predefined order with equal weighting first.
 
-1. 使用第一段已结算的 12 周练习数据，对 6 个候选做历史回放。用前 6 周的排序预测后 6 周谁能同时改善两项指标。这里用的是完整结算后的历史记录，第 6 周末还无法看到 90 天结果。
-2. 每对后来一个成功、一个未成功的候选，排序正确的规则得 1 分，反之扣 1 分。其余组合不计分。只用本轮的方案每轮重置。继承方案还累计以前各轮的上述分数，以及用第一段预测第二段的分数。第二段只对有复试成绩的 3 项互相比较。
-3. 用最高分规则对完整第一段排序，先锁定前三名，再读取第二段反馈。只有两段累计命中增加且误差下降，才允许替换父代。优先选累计命中增量较大的候选，平手再看误差降幅。每种方案沿自己的链继续。
-4. 固定等权为初始对照。观察到差异集中在误差优先后，追加始终优先降低误差的固定对照。这是事后探索，需要新数据复核。所有方案均以 6 选 3 为限，实际扫描量取决于候选共享多少计算步骤。
+1. Replay 6 candidates over 12 settled practice weeks. Predict joint improvement in the last 6 weeks from ranks in the first 6. This uses settled history. The 90-day outcomes were unavailable at week 6.
+2. For each pair with one eventual success, award 1 for correct ordering and deduct 1 otherwise. Ignore other pairs. Round-only learning resets each round. Inheritance accumulates past scores and predictions from period one to two, comparing only the 3 finalists with second-period results.
+3. Use the winning rule on all of period one. Lock the top three before reading period two. Replace the parent only for cumulative hit gains and lower error across both periods. Maximize hit gain then error reduction. Each method follows its own lineage.
+4. Equal weights were the initial control. After observing differences concentrated in error-first selection, add a fixed error-first control. This exploratory addition needs new data. All methods select 3 of 6. Actual scans vary with shared computation.
 
-年度评测标签不传入选择器。整批预测锁定后才评分。NOX 的本地参考实现复算规则得分、名单和模型预测，仍共用本地实验编排与数据。2023–2025 年共 28,519 个开发样本，117 周。两组各 12 条低样本轨迹只改变训练成员，评测目标相同，不能把所有比较视为独立重复。
+Withhold annual labels from the selector until the full prediction batch is locked. NOX locally recomputes scores, shortlists and predictions with shared orchestration and data. The 2023–2025 panel covers 28,519 examples over 117 weeks. Each of two groups has 12 reduced-data trajectories with different training members and common evaluation targets, so comparisons are dependent.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 下执行 `bash scripts/check-heuristic.sh`，需要相邻仓库、已有开发数据、PERFIT-Bench 的 Python 环境及离线 Rust 依赖。可依次传入上轮 halve 与 resample 输出目录核对固定对照。每次写入新的 `target/selector.*` 目录，保存实验计划、分组记录、冻结摘要和评分。没有发布或生产切流步骤。
+Run `bash scripts/check-heuristic.sh` from CTOLoopRust with sibling repositories, existing development data, PERFIT-Bench Python and offline Rust dependencies. Optionally supply prior halve and resample directories in order to check fixed controls. Each new `target/selector.*` holds the plan, group records, frozen digests and scores. No release or live routing occurs.
 
-## 实测结果
+## Results
 
-每组 36 次比较为 12 条轨迹各 3 轮。胜出要求相对本方案的直接父代，年度命中增加且 Brier 下降。后两列直接比较同年同组的两个方案，正值表示优于固定等权。
+Each group has 36 comparisons across 12 trajectories of 3 rounds. Wins require higher annual hits and lower Brier than the method's own parent. Final columns compare matched years and groups. Positive values favor the method over fixed equal weights.
 
-| 选择方式 | 原分组胜出 | 换组胜出 | 平均命中差（原组 / 换组） | Brier 降幅 ×10⁶（原组 / 换组） |
+| Selector | Original wins | Regrouped wins | Mean hit change (original / regrouped) | Brier reduction ×10⁶ (original / regrouped) |
 |---|---:|---:|---:|---:|
-| 固定等权 | 10/36 | 12/36 | 0 / 0 | 0 / 0 |
-| 只学本轮 | 10/36 | 12/36 | 0 / +0.231 | 0 / −2.335 |
-| 继承历史 | 11/36 | 13/36 | +0.252 / +0.481 | +3.794 / +6.010 |
-| 固定误差优先（事后对照） | 11/36 | 14/36 | +0.252 / +1.162 | +3.794 / +7.266 |
+| Fixed equal | 10/36 | 12/36 | 0 / 0 | 0 / 0 |
+| Round only | 10/36 | 12/36 | 0 / +0.231 | 0 / −2.335 |
+| Inherit history | 11/36 | 13/36 | +0.252 / +0.481 | +3.794 / +6.010 |
+| Fixed error first (post hoc) | 11/36 | 14/36 | +0.252 / +1.162 | +3.794 / +7.266 |
 
-原组四种方法均扫描约 2.740 亿个字段。换组后，等权和只学本轮均为 2.567 亿，继承历史 2.571 亿，固定误差优先 2.596 亿。扫描数忽略规则打分和进程开销，不能直接换算为用时或费用。追加对照后，其余三组方案在 25 条轨迹上的记录与首次运行完全一致。
+All four scanned about 274.0 million fields originally. Regrouping yielded 256.7 million each for equal and round-only, 257.1 million for inheritance and 259.6 million for fixed error first. Counts exclude rule scoring and process overhead and cannot determine time or cost. Adding the control preserved all 25 trajectories for the other three methods.
 
-**暂不切换默认策略。** 继承历史相对固定等权有小幅收益，尚无证据优于固定误差优先。与上一轮使用可变名额的混合搜索相比，继承历史平均少命中 0.869 / 1.509，Brier 分别高约 28.24 / 7.31 ×10⁻⁶，扫描数少约 1.9% / 4.8%。下一轮可在同一预算内测试让启发式选择改写位置及生成操作，直接对照固定误差优先和混合搜索。
+**Keep the default.** Inheritance slightly beat equal weighting but has no proven lead over fixed error first. Against the previous variable-slot hybrid search, it lost 0.869 / 1.509 mean hits, increased Brier by about 28.24 / 7.31 ×10⁻⁶ and saved about 1.9% / 4.8% of scans. Next test heuristic selection of rewrite positions and operators against fixed error first and hybrid search at equal budgets.
 
-两组低样本均无连续三次双指标胜出的轨迹。全量开发数据中，四方案每轮相对各自父代都取得双指标改善，预测完全一致。未证明学习效率递增，独立验收仍为 0/3。本轮没有验证真实生产模型、数据库或流量。
+Neither reduced-data group achieved three consecutive dual-metric wins. All four full-data methods improved both metrics against their parents every round with identical predictions. Increasing learning efficiency remains unproven. Independent acceptance is 0/3. Production models, databases and traffic were untested.

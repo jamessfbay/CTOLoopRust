@@ -1,26 +1,26 @@
-# Qwen 与启发式搜索的三轮联合回放
+# Three rounds of joint Qwen and heuristic search replay
 
-**本地已贯通，暂不切换生产策略。** 这次将[模型参数更新](COUPLED_TRIAL.md)和[候选组合搜索](PAIRED_DUEL.md)接到同一批按时间结算的任务上。模型只参与生成一个额外挑战者，不能改变原有的六选三名单、双指标胜出条件和发布权限。
+**Local integration works. Keep production policy unchanged.** Run [model updates](COUPLED_TRIAL.md) and [candidate combination search](PAIRED_DUEL.md) on the same chronologically settled tasks. The model helps generate one extra challenger. It cannot change the original three-of-six shortlist, joint improvement criteria or release permissions.
 
-## 数据如何流动
+## Data flow
 
-1. CTOLoopRust 按年同步推进 25%、50%、75%、100% 四条训练轨迹，抽样偏移固定为零。每条轨迹分别使用自己的父代程序和历史反馈，共用一个模型。四组的训练成员有重叠，年度评测样本相同。2023 至 2025 年共 28,519 个开发样本。预测首次申报后 90 天内是否出现修订申报，每周前 10% 为跟进队列，同分按比例计数。
-2. 使用更早两个已结算半年的逐步损失生成六个候选。在第一练习期按命中增量和误差降幅分别排名，只把这六组排名交给 LLM-Runner 的本地 Qwen3-1.7B。A 到 F 六次循环换位后，映射回原下标并平均分数，降低固定字母偏好。四条轨迹的提示和挑战方案在第二期结果用于选择前全部锁定。
-3. LLM-KEE 的 Rust 进程 kee-duel 给每个候选加上 0 到 5 的模型排名分，再结合两期表现累积的历史票数和组合成绩，选择两个不冲突的改动进行合并。保留两个同父代对照，分别去掉本轮模型建议，以及用冻结的基座替换当前模型。对照沿用联合路径的历史，衡量当轮干预，不能据此推断独立演化三轮的总效果。
-4. 原有六选三规则选出复试名单。两期累计命中与误差同时优于父代的最佳原候选提供监督目标。若无合格候选，本条不训练。挑战者仅在两项都超过原胜者时替换，缺少胜者时参照父代。联合路径的最终程序、候选得分和组合成绩继承到下一轮。
-5. kee-coupled 从六次换位的监督样本更新 Qwen 最后一层 RMSNorm 的 2,048 个缩放参数。每轮单个参数变化上限为父代绝对值的 12%。NOX 复算拟合、组合和决策。每轮将参数写入模型临时副本重新加载，核对损失、激活和参数指纹，要求真实交叉熵下降。原始模型保持不变，结束时重新加载基座并核对初始提示输出。训练期全无合格样本或复核失败时中止，不生成通过报告。
-6. 年度预测使用去标签查询，冻结全部轨迹后才评分。复核程序从保存的模型输出和参数增量重建选择，校验每代模型摘要、父子衔接、所有预测与年度成绩。同机复核不具备独立验收权限。
+1. CTOLoopRust advances 25%, 50%, 75% and 100% training trajectories together by year with sampling offset zero. Each maintains its own parent and feedback while sharing one model. Training members overlap and annual evaluation sets match. The 2023–2025 panel has 28,519 development examples. Predict amendments within 90 days of initial filing. Follow up the weekly top 10% with fractional ties.
+2. Generate six candidates from step losses in two earlier settled half-years. Rank first-period hit gains and error reductions separately. Supply only these six rank pairs to LLM-Runner's local Qwen3-1.7B. Rotate A through F six times, restore indexes and average scores to reduce letter bias. Lock prompts and challengers across all four paths before using second-period outcomes.
+3. LLM-KEE's Rust kee-duel combines 0–5 model rank points with historical votes and combination results accumulated over two periods to merge two nonconflicting edits. Compare two same-parent controls, omitting current advice or substituting the frozen base model. Both reuse joint history. They measure current interventions without establishing three-round effects of independent evolution.
+4. The original three-of-six rule selects finalists. The best original beating the parent on cumulative hits and error across both periods supplies supervision. Skip training examples without a winner. A challenger must strictly beat the winner on both measures or beat the parent when no winner exists. Carry forward the joint program, scores and combination results.
+5. kee-coupled trains 2,048 final RMSNorm scales on supervision from six rotations. Bound each round's change to 12% of the parent parameter magnitude. NOX recomputes fits, combinations and decisions. Reload a temporary model copy per round, check loss, activation and parameter fingerprints, and require lower actual cross-entropy. Keep the original intact and reload the base to check initial outputs afterward. Abort without a passing report if training lacks qualifying samples or verification fails.
+6. Predict using unlabeled annual queries. Score after freezing all paths. Rebuild selection from stored outputs and parameter deltas, checking each model digest, parent links, predictions and annual results. Same-host review lacks independent authority.
 
-## 回放结果
+## Replay results
 
-| 年份 | 换位后监督样本 | 重载前后训练交叉熵 | 相对仅启发式改变提案 | 改变最终选择 | 相对父代双指标改善 |
+| Year | Rotated supervision examples | Training cross-entropy before and after reload | Proposals changed vs heuristic only | Final changes | Joint gains vs parent |
 |---|---:|---:|---:|---:|---:|
 | 2023 | 24 | 1.93477 → 1.87516 | 2/4 | 1/4 | 1/4 |
 | 2024 | 18 | 1.90231 → 1.87040 | 4/4 | 0/4 | 1/4 |
 | 2025 | 18 | 1.83943 → 1.81443 | 2/4 | 2/4 | 2/4 |
 
-全年全量轨迹三轮均优于直接父代。更新后的模型与冻结基座在后两年八次比较中选出的组合和最终程序完全相同。第一年的模型本身就是基座，第三轮训练后的模型只做重载校验，尚未接受第四期测试。不能把全量轨迹改善归因于调参。当前更新公式与边界仍由开发者设定，未证明学习算法递归提高效率。未使用独立未见面板或生产模型、数据库、真实流量，无生产 Shadow、Canary、晋级、回滚证据。独立验收 0/3。
+The full-data trajectory beat its direct parent in all three rounds. Updated and frozen models chose identical combinations and programs in eight comparisons across the last two years. Year one used the base. The third update passed reload checks but awaits a fourth period. Gains cannot be attributed to tuning. Developers define update formulas and limits. Recursive efficiency remains unproven. No independent unseen panels, production models, database, real traffic, live shadow, canary, promotion or rollback evidence. Independent acceptance is 0/3.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 运行 `bash scripts/check-unified.sh`。本地模型、编译环境和相邻仓库要求见 COUPLED_TRIAL.md。脚本只读取本机已有的模型与开发数据，要求足够的临时磁盘空间。训练权重副本仅用于本地校验。冻结摘要包含二进制指纹，本次为 `c3d9d375601ec79568c756c12a2af08801df9a3d472e908f3ede444ddf1d0fd4`。临时目录下的 summary.json 仅含汇总。BI 只接收已核对并固定摘要的汇总，在 BI 下用 PERFIT-Bench 的 Python 运行 `scripts/architecture_results.py --joint SUMMARY --check` 检查静态页。公开数据没有模型文件、原始特征、单行标签或本机路径。
+Run `bash scripts/check-unified.sh` in CTOLoopRust. See COUPLED_TRIAL.md for local model, build and sibling requirements. Only existing local models and development data are read. Allow temporary disk space for validation copies. The freeze includes binary fingerprints and yielded `c3d9d375601ec79568c756c12a2af08801df9a3d472e908f3ede444ddf1d0fd4`. Temporary summary.json contains aggregates only. BI accepts only verified, digest-pinned summaries. Run `scripts/architecture_results.py --joint SUMMARY --check` from BI with PERFIT-Bench Python to check the static page. Public data excludes models, raw features, row labels and local paths.

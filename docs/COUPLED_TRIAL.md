@@ -1,56 +1,56 @@
-# Qwen 与可执行选择规则的本地双循环
+# Local dual loop for Qwen and executable selection rules
 
-**已运行三个本地开发周期。保留原模型，独立验收 0/3。** 更新过的模型确实参与下一轮选择并改变结果。业务回放没有显示连续提升，且原始方案有明显的选项位置偏好。这里的脚手架限于选择预测器的策略程序，模型训练限于 Qwen 的最后一层 RMSNorm。
+**Three local development cycles completed. Retain the original model. Independent acceptance is 0/3.** Updated weights changed subsequent choices. Business replay lacked sustained gains and exposed strong position bias. The harness covers predictor selection only. Training updates only Qwen's final RMSNorm.
 
-## 可复现入口
+## Reproduction
 
-在 CTOLoopRust 下运行。需要相邻的 LLM-KEE、LLM-Runner、NOX、PERFIT-Bench 仓库，已有的本地 Form D 数据、NumPy、Rust 缓存和带 llama.cpp 头文件的本地 C++ 开发环境。此次在 Apple Silicon 上使用 CPU、libllama 0.4.1、GGML 0.24.0。脚本支持环境变量 QWEN_GGUF、LLAMA_PREFIX、PYTHON。无需下载或服务端 API。预留约 5 GB 的本地临时空间。可选参数为通过前序检查的开发回放目录。
+Run from CTOLoopRust with sibling LLM-KEE, LLM-Runner, NOX and PERFIT-Bench, existing Form D data, NumPy, cached Rust dependencies and a C++ toolchain with llama.cpp headers. This run used CPU on Apple Silicon, libllama 0.4.1 and GGML 0.24.0. Set QWEN_GGUF, LLAMA_PREFIX and PYTHON as needed. No downloads or server API. Reserve about 5 GB of temporary space. Optionally supply a verified earlier development replay directory.
 
 ```bash
 bash scripts/check-coupled.sh target/recursive.65gdudvu
 ```
 
-不传参数时会先运行 [三代规则回放](RECURSIVE_TRIAL.md)。脚本在 target 下新建 coupled.* 构建目录和 joint.* 结果目录。三个 gN.f32 文件各为 8,192 字节，存放该代完整的最后一层缩放向量，必须与同一基座配套使用。大模型副本仅用于重新加载，主流程正常结束后清理。原权重文件的 SHA-256 为 `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a`。只接受这份 Qwen3-1.7B-Q8_0 GGUF，固定偏移不适用于其他导出版本。
+Without arguments run the [three-generation replay](RECURSIVE_TRIAL.md) first. Create coupled.* build and joint.* results directories under target. Each of three gN.f32 files holds an 8,192-byte full final scale vector requiring the same base model. Remove reload copies on normal completion. Accept only Qwen3-1.7B-Q8_0 GGUF with SHA-256 `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a`. Fixed offsets cannot transfer to other exports.
 
-## 双循环怎样运转
+## How the loops interact
 
-1. CTOLoopRust 的 tools/coupled_trial.py 核查前序开发回放。使用按期结算的 67 个预测动作的历史命中和损失反馈。年度开发评测标签不进入训练工作进程。训练与评测均来自使用过的 Form D 快照，数据用途与披露局限见[原披露研究](DISCLOSURE_TRIAL.md)。
-2. LLM-KEE 的 src/bin/kee-coupled.rs 从父代六项加权排序规则提出六种改动。每种改动强调过去两期的累计、最差或最近的命中或校准表现。每个程序从 67 种预测方式中选一种，输入给 Qwen 的是候选的两项历史排名。三个任务范围分别为全局、集合投资基金和其他行业。同一期的三个观察相关。
-3. LLM-Runner 的 tools/qwen_readout.cpp 使用 llama.cpp 读取完整模型，清理每条提示之间的上下文，返回 A 至 F 的真实下一词元分数、最后隐藏状态、量化词嵌入的六个反量化行和缩放参数。每轮由当前 Qwen 按平均分选择一条累计两项收益相对行业基准都为正的规则改动，继承到下一轮。
-4. 训练用已结算的任务选择监督目标。每条保留轨迹必须在两项指标上都胜过行业基准。模型原选项通过时，只允许保持或采用两项均不退步的纠正。其余按命中增益优先、误差降幅次之选择。没有合格项则跳过该条。训练样本为短决策轨迹，没有自由文本推理或工具链蒸馏。
-5. Rust 用六选一交叉熵反传到 2,048 个 output_norm.weight 参数，最多 24 步，每个参数相对父代的单轮变化不超过 12%。注意力、前馈层及共享嵌入均冻结。训练用反量化近似梯度。NOX 的 tools/operations/coupled_review.py 另算提案、近似目标与实际加载结果。重新加载后的模型在已选训练样本上的损失必须下降，原始输入激活与共享词表行须保持一致。未满足条件则停止该次开发运行。
-6. 新进程加载新模型，下一轮再次以此模型生成轨迹并选改动。每轮交叉运行父子模型和父子程序。tools/coupled_score.py 重构每代完整 GGUF 摘要，确认训练链冻结后才评分。tools/coupled_control.py 另行重建 G1、G2，逐条核查其下一轮分数，并在完全相同的候选上与 G0 比较。
+1. CTOLoopRust tools/coupled_trial.py verifies prior development replay and uses settled hits and losses for 67 prediction actions. Keep annual labels out of training workers. Both stages reuse Form D snapshots. See the [disclosure study](DISCLOSURE_TRIAL.md) for use and date limitations.
+2. LLM-KEE src/bin/kee-coupled.rs proposes six edits to a parent's six weighted ranks. Emphasize cumulative, worst or recent hits or calibration across two periods. Each program picks one of 67 predictors. Qwen receives two historical ranks per candidate. Global, pooled investment fund and other industry observations within a period correlate.
+3. LLM-Runner tools/qwen_readout.cpp loads the full model with llama.cpp, clearing context between prompts. Return actual A–F next-token scores, final hidden state, six dequantized embedding rows and scales. Current Qwen uses mean scores to select and inherit one edit with positive cumulative gains over the industry baseline on both measures.
+4. Supervise with settled tasks. Keep only trajectories beating industry on both measures. If the original choice passes, retain it or correct it without regressing either metric. Otherwise prioritize hit gain then error reduction. Skip tasks without qualifiers. Supervision consists of short decision traces without free-text reasoning or tool-chain distillation.
+5. Rust backpropagates six-way cross-entropy into 2,048 output_norm.weight parameters for up to 24 steps, limiting changes to 12% per parameter per round relative to the parent. Freeze attention, feedforward layers and shared embeddings. Use approximate gradients from dequantized values. NOX tools/operations/coupled_review.py recomputes proposals, approximate objectives and loaded results. Require lower loss on selected examples after reload with unchanged input activations and shared vocabulary rows. Abort failed runs.
+6. A new process loads the updated model to generate trajectories and select the next edit. Cross parent and child models with parent and child programs every round. tools/coupled_score.py rebuilds full GGUF digests before scoring the frozen chain. tools/coupled_control.py separately reconstructs G1 and G2, checks next-round scores individually and compares G0 on identical candidates.
 
-## 三轮观测
+## Three rounds
 
-模型训练样本损失使用重新加载后的 llama.cpp 实际六项分数。同一行前后使用相同目标，不同轮训练集不同。用原模型重新加载第一轮提示也复现了原始分数。
+Training loss uses six actual llama.cpp scores after reload. Compare only within rows with matched targets. Training sets differ across rounds. Reloading the original model for first-round prompts reproduced original scores.
 
-| 周期 | 成熟训练期 | 选用轨迹 | 训练损失前 → 后 | 新程序第六项权重 |
+| Cycle | Mature training periods | Selected traces | Training loss before → after | Sixth weight of new program |
 |---|---|---:|---:|---:|
 | G1 | 2021–2022 | 11/12 | 1.5021 → 1.4166 | 2 |
 | G2 | 2023 | 4/6 | 1.1330 → 0.9031 | 6 |
 | G3 | 2024 | 6/6 | 1.3922 → 1.1817 | 14 |
 
-三轮选项均为 F，即提高最近一期校准表现的优先级。固定当时的候选程序，仅换回 G0 权重时，第二、三轮均改选 A。继承权重分别使 6 条中的 2 条和 4 条练习轨迹改变实际预测动作。对照是局部替换，没有从起点重跑一个独立的冻结基座分支。
+All three chose F, emphasizing recent calibration. Restoring only G0 weights with fixed candidates switched rounds two and three to A. Inherited weights changed 2 and 4 of 6 practice actions respectively. This local substitution did not replay a separate frozen lineage from inception.
 
-### 业务结果
+### Business results
 
-下表是分业务预测合并到同一周队列之后的预期命中相对父代差值。每周取前 10%，同分按比例分摊。全局预测在三年中四组均相同。
+Report expected hit changes versus parents after merging domain predictions into one weekly top 10% queue with fractional ties. Global predictions matched across all four variants in each of three years.
 
-| 开发年 | 只换程序 | 只换模型 | 同时更新 | 同时更新 Brier 降幅 ×10⁶ |
+| Development year | Program only | Model only | Both | Joint Brier reduction ×10⁶ |
 |---|---:|---:|---:|---:|
 | 2023 | +3.65 | −2.23 | −2.23 | −50.51 |
 | 2024 | 0 | −5.88 | −5.88 | +1.32 |
 | 2025 | 0 | 0 | 0 | 0 |
 
-两次完整本地回放的参数、动作、评分和冻结模型对照一致。训练损失下降不能证明业务收益，尤其第一年只更新程序有收益，加入新权重后方向逆转。已停止本地晋级。未进行生产数据库、独立验收服务、实际计费、Shadow、Canary、上线或线上回滚验证。
+Two complete local runs matched parameters, actions, scores and frozen controls. Lower training loss cannot establish business value. Year-one program gains reversed when new weights were added. Local promotion stopped. Production databases, independent acceptance, billing, shadow, canary, deployment and live rollback remain untested.
 
-## 位置偏好与追加分支
+## Position bias and additional branch
 
-tools/coupled_rotation.py 保持最后一轮三个任务和候选内容不变，循环轮换六次位置。原 G3 模型在 18 次调用中全部选 F。选择发生变化的部分原因可能是字母偏好，不能据此推断模型已掌握调度策略。
+tools/coupled_rotation.py kept final-round tasks and candidates fixed across six rotations. Original G3 chose F on all 18 calls. Letter bias could explain some changes. Scheduling skill remains unproven.
 
-tools/coupled_balanced.py 另从 G2 出发。每条练习轨迹使用六种循环排列，先将各位置分数映回原动作再平均，训练标签同步逆映射。对 6 个任务产生 36 条训练输入，每种字母正好 6 次。验证了改变循环起点不影响聚合结果。该做法增加推理开销，没有验证任意排列下的不变性。
+tools/coupled_balanced.py restarts at G2. Use six rotations per trace, map scores back before averaging and invert label positions correspondingly. The 6 tasks yielded 36 training inputs, each letter occurring 6 times. Rotation start did not affect aggregates. This costs extra inference and leaves arbitrary permutation invariance untested.
 
-- 新 G3 改选 C，程序从 [0,1,0,0,0,6] 改为 [0,1,8,0,0,6]。训练损失由 1.9981 降至 1.9087。新模型配新脚手架的原始选择仍有 16/18 次为 F，位置偏好尚未消除。
-- 2025 开发年，全局评分持平。分组队列多命中约 5.86，16 周改善、11 周退步，Brier 增加 0.00004497，未满足双指标门槛。只换程序得到相同业务变化，只换模型持平。追加分支仅回放第三轮，不能替换原三轮结论。
-- 首轮产物目录为 target/joint.7je7m7yp，完整复跑目录为 target/joint.phmnhgw3。使用 tests/check_coupled.py 依次传入两个目录比较主实验记录。追加分支在第一份目录下的 balanced.iv6tdalk，保留预测、36 条监督样本的索引、模型摘要和独立的开发报告。上述目录属于本机临时产物，不包含在代码提交中。
+- New G3 chose C, changing [0,1,0,0,0,6] to [0,1,8,0,0,6]. Training loss fell from 1.9981 to 1.9087. Raw selections with both updates still chose F 16/18 times.
+- Global 2025 scores tied. The grouped queue gained about 5.86 hits with 16 weeks improved and 11 regressed. Brier rose 0.00004497, failing the joint criterion. Program-only changes matched the joint result. Model-only tied. This third-round branch cannot supersede the full experiment.
+- Pass target/joint.7je7m7yp and target/joint.phmnhgw3 in order to tests/check_coupled.py to compare original and full rerun. The first directory's balanced.iv6tdalk contains predictions, indexes for 36 supervised samples, model digests and a separate development report. These local temporary artifacts stay outside commits.

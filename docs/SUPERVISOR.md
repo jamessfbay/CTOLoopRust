@@ -120,23 +120,23 @@ Final replies use the normal durable outbox. Only the temporary message is delet
 | --- | --- |
 | /start | Confirm private user access and project count. |
 | Ordinary text | Ask a read-only question using a local status snapshot. |
-| `/issue 优化缓存命中率，迭代三轮` | Create a private PERFIT-DEV issue and run up to three local rounds. |
+| `/issue Improve the cache hit rate for three rounds` | Create a private PERFIT-DEV issue and run up to three local rounds. |
 | `/issue create Add tests for #33` | Explicit creation when the goal itself contains an issue reference. |
 | `/issues` | List your ten most recently updated local missions. |
 | `/issue #128` | Read task status. |
-| `/issue #128 继续` | Adopt an existing private issue or continue with its own Master. |
-| `/issue #128 交接` or `/issue #128 对比结果` | Last receipt or last two reports. |
-| `/issue #128 暂停`, `/issue #128 恢复`, `/issue #128 再跑两轮` | Pause, resume, or set the next round budget. |
-| `/issue #128 停止` or `/issue stop-all` | Stop permanently, limited to your own tasks. |
-| `/issue #128 重点检查并发问题` | Record guidance and pause. Send `/issue #128 继续` to sync and resume. |
+| `/issue #128 continue` | Adopt an existing private issue or continue with its own Master. |
+| `/issue #128 handoff` or `/issue #128 compare results` | Last receipt or last two reports. |
+| `/issue #128 pause`, `/issue #128 resume`, `/issue #128 run two rounds` | Pause, resume, or set the next round budget. |
+| `/issue #128 stop` or `/issue stop-all` | Stop permanently, limited to your own tasks. |
+| `/issue #128 focus on concurrency issues` | Record guidance and pause. Send `/issue #128 continue` to sync and resume. |
 
-Only `/issue` and its alias `/issues` route Telegram input to the mission queue. Plain text, even a reply to a task notice or `#128 继续`, never controls missions. Always specify the issue number for individual controls. Private chat history is not sent to GitHub. Each issue has its own persistent Master for planning and handoff; project workers implement the plan in isolated worktrees. Other users cannot claim a linked issue. Forwarded messages, groups and unlisted senders cannot run tasks. Keep a separate bot for legacy commands.
+Only `/issue` and its alias `/issues` route Telegram input to the mission queue. Plain text, even a reply to a task notice or `#128 continue`, never controls missions. Always specify the issue number for individual controls. Private chat history is not sent to GitHub. Each issue has its own persistent Master for planning and handoff; project workers implement the plan in isolated worktrees. Other users cannot claim a linked issue. Forwarded messages, groups and unlisted senders cannot run tasks. Keep a separate bot for legacy commands.
 
 ## Optional publication broker
 
 Off by default. Configure `[supervisor.publish]` in the private runtime TOML (see the example). This requires direct mode and exactly one trusted operator. Keep the SSH private key outside the checkouts, with mode 0600, and independently verify the host fingerprint before adding it to known_hosts. No key contents are required in Telegram. Only the CLI Main Session can request a preview or confirmation using the local `operator_release` stdio tool. The tool is scoped to one active turn. It uses a fixed SSH destination and the configured repositories. Direct mode also gains write access to the site's landing directory.
 
-Describe the requested work in one message. Main chooses whether to invoke a tool. The following are examples of user intent, not bot commands. Permission to call the tool is not permission to publish. Only a verified broker preview receives **确认发布** and **取消** buttons. Telegram checks the private operator, bot, message and pending snapshot. Confirm queues the corresponding one-time `/confirm CODE` for Main; Telegram does not execute the release. Cancel revokes the preview. Neither model output nor a tool argument alone can authorize a release.
+Describe the requested work in one message. Main chooses whether to invoke a tool. The following are examples of user intent, not bot commands. Permission to call the tool is not permission to publish. Only a verified broker preview receives **Confirm release** and **Cancel** buttons. Telegram checks the private operator, bot, message and pending snapshot. Confirm queues the corresponding one-time `/confirm CODE` for Main; Telegram does not execute the release. Cancel revokes the preview. Neither model output nor a tool argument alone can authorize a release.
 
 The five-minute window starts at preview creation. Main must claim the confirmation before expiry and the snapshot must still match. After either click, replacement or expiry, the bot queues every part of the preview for deletion and keeps the final result. A delayed or failed Telegram deletion cannot make an old button valid again.
 
@@ -146,7 +146,7 @@ The five-minute window starts at preview creation. Main must claim the confirmat
 | `/push BI` | Commit eligible worktree changes including non-ignored new files and push the reviewed snapshot to the configured GitHub main. |
 | `/push all` | Review all configured main checkouts. Unrelated existing changes can be included: inspect each diff before confirming. |
 | `/release all` | Both steps, upload first. A blocked repository prevents issuing a combined preview. |
-| **确认发布** | Confirm once within five minutes. A new preview supersedes the previous one. Legacy exact `/confirm CODE` or `确认发布 CODE` messages remain supported. |
+| **Confirm release** | Confirm once within five minutes. A new preview supersedes the previous one. The exact command `/confirm CODE` and its Chinese equivalent are still supported. |
 
 These commands use the configured checkouts, **not** detached Issue worktrees. No automatic merge, pull, force push, deletion, credential enrollment or retry. Resolve existing staged changes and branches behind origin/main manually. Credentials for Git must already work noninteractively. File checks are not a full secret scanner or CI. Confirm only after reviewing the local changes and passing tests. A failed operation can leave partial uploads, local staging, commits or earlier pushes. Inspect the server and repositories before retrying. Publication status is recorded in `supervisor_publications`.
 
@@ -185,7 +185,7 @@ Use a fresh, unedited comment as the authenticated owner, not a Telegram command
 
 The planner, detached worktree and independent validation rules below apply only when `native_codex = false`. Native mode retains the identity and thread binding rules.
 
-- To attach an existing trusted, idle Codex master, set the issue number and UUID in `[supervisor.master_bindings]` **before** first execution. Restart both processes. Manual adoption with `/issue #128 继续` requires legacy mode. No binding is needed for later rounds. A new issue without a binding gets a fresh master on its first successful turn. Sessions cannot move between issues or reuse a private chat. A failed resume, changed directory, or different returned UUID blocks the attempt. There is no fallback to the most recent thread.
+- To attach an existing trusted, idle Codex master, set the issue number and UUID in `[supervisor.master_bindings]` **before** first execution. Restart both processes. Manual adoption with `/issue #128 continue` requires legacy mode. No binding is needed for later rounds. A new issue without a binding gets a fresh master on its first successful turn. Sessions cannot move between issues or reuse a private chat. A failed resume, changed directory, or different returned UUID blocks the attempt. There is no fallback to the most recent thread.
 - The local worker launches real Codex CLI processes. One persistent planner per project proposes 1–6 edits. Different projects can run concurrently; writes in one worktree are sequential. Each worker and independent read-only reviewer starts a fresh, logged CLI session. Only planners resume their previous thread in a subsequent round. The supervisor chooses paths, validation commands and limits. Local validation and review must both pass. Early completion or the round budget ends the run. A failed check blocks it. A finished round is not a deployed release.
 - Each project uses a persistent detached Git worktree at `<worktree_root>/issue-<number>` based on local HEAD. No pull, commit, push, automatic merge, or deploy is scheduled. Inspect uncommitted changes there. If the original HEAD moves, inspect and reconcile manually; the worker does not reset edits.
 - The default authority is local only. An optional [policy adapter](SUPERVISOR_AUTHORITY.md) can veto each turn, validation, and handoff. The service does not implicitly grant NOX approval or escalate from issue comments.

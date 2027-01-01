@@ -1,63 +1,63 @@
-# 用相同反馈比较改进器和它的直接父代
+# Comparing an improver with its direct parent on identical feedback
 
-**保留现有策略，独立验收 0/3。** 这次实现了受限的规则自改写。在 Form D 历史开发数据上，允许改进器用自己的新规则选择下一版，与始终按初始规则选下一版得到了完全相同的模型。当前不具备晋级依据。
+**Keep the existing policy. Independent acceptance is 0/3.** This trial implemented bounded rule self-editing. On Form D development history, using newly learned rules to select each successor yielded exactly the same models as always using the initial rule. Promotion remains unsupported.
 
-## 架构边界
+## Architecture
 
-1. LLM-KEE 的 `src/bin/kee-reflex.rs` 是 Rust 离线工作进程。预测请求仅含训练特征和标签、未标注查询特征、动作编号。改写请求仅含前六个已结算时期的收益矩阵、内外层程序和改写方式。两个入口拒绝额外字段。
-2. CTOLoopRust 的 `tools/recursive_trial.py` 按业务时间安排反馈。每次选择记录候选、被拒方案、程序、动作、输入和预测摘要。三个年份的预测全部锁定后才计算年度开发成绩。开发成绩不参与状态转移。试验保留失败后的假设分支以诊断后续行为，不能将分支拼接成获批血缘。
-3. NOX 的 `tools/operations/recursive_review.py` 用 NumPy 另算分箱计数、平滑概率，再用排序计数重建每条搜索路径，同时按周计算 Top 10% 的预期命中与 Brier 平方误差。复算不一致则中止。同机复核没有独立托管或签名权限，不能写入生产验收。
-4. 数据来自同级 PERFIT-Bench 的 formd_history.py 与 formd_panel.py。只调用 DEV，未评分 2016–2018 的保留面板。来源、署名、字段修订和披露时间限制见[原披露实验](DISCLOSURE_TRIAL.md)。数据目标是同一发行人是否在观察周结束后 90 天内出现 D/A，用于估计后续申报工作量。
+1. LLM-KEE `src/bin/kee-reflex.rs` runs offline in Rust. Prediction requests contain training features and labels, unlabeled query features and action ID only. Rewrite requests accept gain matrices for the six preceding settled periods, inner and outer programs and rewrite method. Both reject extra fields.
+2. CTOLoopRust `tools/recursive_trial.py` schedules feedback by business time. Record candidates, rejections, programs, actions and input and prediction digests per decision. Score annual development only after freezing all three years of predictions. Scores never drive state transitions. Retain hypothetical branches after failure to diagnose behavior. Never splice them into an approved lineage.
+3. NOX `tools/operations/recursive_review.py` recomputes binned counts and smoothed probabilities in NumPy, reconstructs paths using rank counts and calculates weekly top 10% expected hits and Brier squared error. Abort on discrepancies. Same-host checks lack independent custody and signature authority and cannot write production acceptance.
+4. Use only DEV from sibling PERFIT-Bench formd_history.py and formd_panel.py. Keep the 2016–2018 holdout unscored. See the [disclosure study](DISCLOSURE_TRIAL.md) for provenance, attribution, revisions and disclosure limits. Predict whether the same issuer files D/A within 90 days after the observation week to estimate subsequent filing workload.
 
-## 规则怎样改写自身
+## How rules edit themselves
 
-拟合只使用此前最多八个学期的数据。以行业平滑概率为基准。对余下 11 个字段，分别计算单字段与行业交叉的频率，以 32 条先验样本向行业概率收缩。再用 25%、50%、75% 三档组合，连同基准共 67 个动作。训练字典之外的类别回退到先验。模型分数精确到十万分之一。
+Fit on up to eight prior half-years. Start with smoothed industry probability. For each of 11 other fields estimate frequencies alone and crossed with industry, shrinking toward industry probability with 32 prior observations. Blend at 25%, 50% and 75% for 67 actions including baseline. Unseen categories fall back to the prior. Round scores to the nearest hundred-thousandth.
 
-开发反馈来自 2020 上半年至 2024 下半年，每半年取最初 12 周，90 天标签到期后进入下一期。使用每周向下取整的 10% 名额，边界同分时按比例分配。每期记录相对行业基准的每名额命中改善与每样本平方损失降幅。年度查询与训练发行人按原协议分开。
+Development feedback covers the first 12 weeks of each half-year from early 2020 through late 2024. Admit feedback in the next period after 90-day labels mature. Round weekly 10% quotas down and allocate boundary ties proportionally. Record hit gain per slot and squared loss reduction per case versus industry each period. Separate annual query and training issuers under the original protocol.
 
-- 每条规则用六个非负整数加权，分别衡量过去两期两项收益的总和、最差值和最近值。每项按胜过的选项数减去落后的选项数计分。最高分获选，同分时按编号从小到大选。
-- 每轮比较父代和六条改写规则。先尝试提高单一指标权重。若无改写通过，下一轮尝试同时增加不同时间范围内的命中和损失权重。每条规则在连续六期中用前两期预测第三期，并向前滚动四次。严格改善四期两项累计收益才有资格替换父代。没有合格者则保留父代。
-- 外层用当前规则给这些改写打分。获选程序继承到下一轮，也用于选择当年模型。外层固定对照仅将选择改写的规则锁在起点。另设每轮重置、仅单项改写、初始规则冻结、固定四分之一混合与行业基准。六个起点分别只看六项中的一项。
-- 全局方案统一排序。追加的分组实验按申报行业是否为 Pooled Investment Fund 区分两组。历史比较时只改一组，另一组维持行业基准。预测时两组各自选模型，再按全体分数统一排队。每周名额不变，分组方案需要两套编辑计算。不能认为两套方案端到端等成本。
+- Six nonnegative integer weights summarize total, worst and latest values of each gain over two periods. Score each dimension by options beaten minus options ahead. Highest weighted score wins with lower ID breaking ties.
+- Compare each parent against six rewrites. First increase one weight. If none pass, next round increase both hit and loss weights across different horizons. Over six consecutive periods use the first two to predict the third and roll forward for four evaluations. Require strict joint gains in four-period totals to replace the parent. Otherwise retain it.
+- The current outer rule scores rewrites. The chosen program selects the annual model and passes to the next round. The fixed outer control freezes only the rewrite selector. Other controls reset each round, restrict rewrites to one term, freeze the initial rule, use a fixed quarter blend or use industry alone. Each of six starts emphasizes just one term.
+- Global selection ranks all records together. An extra grouped experiment separates Pooled Investment Fund filings from other industries. Change one group at a time in historical comparisons while keeping the other at industry baseline. At prediction, select separate models and merge scores into one weekly queue without changing quotas. Grouping doubles editing work, so equal total cost remains unverified.
 
-## 结果和归因
+## Results and attribution
 
-三个年度分别有 9,247、9,275、9,997 个发行人，共 28,519 个。使用相同的 117 个开发周，六种起点重复评估，18 次比较相互关联。双指标改善指年度预期命中严格增加且 Brier 严格下降。命中减少且 Brier 上升记为双指标退步。
+Three years contain 9,247, 9,275 and 9,997 issuers, totaling 28,519. Six starts reuse 117 development weeks, correlating the 18 comparisons. Joint improvement means strictly higher annual expected hits and lower Brier. Joint regression means fewer hits and higher Brier.
 
-| 方案相对于对照 | 双指标改善 | 两项不变 | 双指标退步 | 其他 |
+| Method vs control | Both improved | Both unchanged | Both regressed | Other |
 |---|---:|---:|---:|---:|
-| 全局 vs 直接父代 | 2 | 12 | 4 | 0 |
-| 分组 vs 直接父代 | 1 | 14 | 2 | 1 |
-| 全局 vs 固定外层 | 0 | 18 | 0 | 0 |
-| 分组 vs 固定外层 | 0 | 18 | 0 | 0 |
-| 全局 vs 每次重置 | 3 | 13 | 2 | 0 |
-| 分组 vs 每次重置 | 1 | 11 | 4 | 2 |
+| Global vs direct parent | 2 | 12 | 4 | 0 |
+| Grouped vs direct parent | 1 | 14 | 2 | 1 |
+| Global vs fixed outer | 0 | 18 | 0 | 0 |
+| Grouped vs fixed outer | 0 | 18 | 0 | 0 |
+| Global vs reset | 3 | 13 | 2 | 0 |
+| Grouped vs reset | 1 | 11 | 4 | 2 |
 
-全局方案 2023 年的改善来自最近命中起点，多命中 11.67，Brier 降低 0.000215。2024 年来自最差期命中起点，多命中 12.48，Brier 降低 0.000115。2025 年所有起点均与父代持平。分组仅 2023 年一项改善。没有同一起点连续三年双指标改善。
+Global gains in 2023 came from the latest-hit start with 11.67 more hits and 0.000215 lower Brier. In 2024 the worst-period hit start added 12.48 hits and lowered Brier by 0.000115. All 2025 starts tied their parents. Grouping yielded only one improvement in 2023. No start improved both metrics for three successive years.
 
-### 外层到底有几次选择机会
+### How often could the outer rule choose?
 
-以通过两项开发门槛后的不同动作编号计数。多个程序可能产生同一模型。
+Count distinct action IDs after both development gates. Different programs may produce the same model.
 
-| 反馈范围 | 零个动作 | 只有一个 | 两个以上 | 两个以上且外层已改变 | 最终选择与固定外层不同 |
+| Feedback scope | Zero actions | One | At least two | At least two with changed outer rule | Final selection differed from fixed outer |
 |---|---:|---:|---:|---:|---:|
-| 全局 | 6 | 8 | 4 | 0 | 0 |
-| 集合投资基金 | 11 | 1 | 6 | 1 | 0 |
-| 其他行业 | 15 | 3 | 0 | 0 | 0 |
+| Global | 6 | 8 | 4 | 0 | 0 |
+| Pooled investment funds | 11 | 1 | 6 | 1 | 0 |
+| Other industries | 15 | 3 | 0 | 0 | 0 |
 
-54 次中只有 1 次同时具备已改变的外层规则和不同动作选项。合成测试在完全相同的候选与历史上能让两种外层分别选中 43 和 35，验证了算法分支有作用。该合成数据不计作业务收益。
+Only 1 of 54 decisions had both a changed outer rule and distinct actions. A synthetic test with identical candidates and history led the two rules to choose 43 and 35, verifying the branch without establishing business gains.
 
-初轮只看累计 Brier 时，三年均未接受单项改写。对六个权重各取 0 至 3 并排除全零的 4,095 种组合做额外筛查。相对该初始规则，各年符合历史双指标门槛的组合数为 0、584、603，其中改变下一步动作的仅 0、36、8。这是事后的容量诊断，不可作选优或晋级成绩。下一步优先在提案阶段按行为去重，并引入能改变周队列边界的更新算子，保留比较预算和验收门槛。
+Starting with cumulative Brier alone, no single-term edit passed in any year. An additional screen examined all 4,095 nonzero combinations of six weights from 0 to 3. Against that start, 0, 584 and 603 combinations passed both historical criteria by year, but only 0, 36 and 8 changed the next action. This retrospective capacity check cannot guide selection or promotion. Next deduplicate proposals by behavior and introduce updates capable of changing weekly queue cutoffs, preserving budgets and thresholds.
 
-## 复现与限制
+## Reproduction and limits
 
-在 CTOLoopRust 根目录运行，使用同级 Rust 工具链、缓存依赖和 PERFIT-Bench 本地数据及 NumPy 环境。以下第二条命令可单独复查，需换成本机第一条命令打印的目录。
+Run from the CTOLoopRust root using the shared Rust toolchain, cached dependencies and PERFIT-Bench's local data and NumPy environment. To verify separately, supply the first command's printed directory to the second.
 
 ```bash
 bash scripts/check-recursive.sh
 ../PERFIT-Bench/.venv/bin/python -IB tests/check_recursive_trial.py target/recursive.65gdudvu
 ```
 
-脚本在 target 新建目录，保留 report.json、events.jsonl、timing.json。规范化报告摘要为 `195e7ffd9009470e2c6e2a1b9a33a8d2661dbad896f91cc2abbdbf3c39cf5f8f`。对 216 次规则改写请求与 13 次预测请求逐项检查。时间为主机调用耗时，未包括数据准备、复算和全部评分。各对照共享预计算预测，时间不能视作分臂实付成本。
+A fresh target directory contains report.json, events.jsonl and timing.json. Normalized report digest `195e7ffd9009470e2c6e2a1b9a33a8d2661dbad896f91cc2abbdbf3c39cf5f8f`. Check all 216 rewrite and 13 prediction requests individually. Host call times omit preparation, recomputation and full scoring. Controls share precomputed predictions, so timing cannot represent actual spend per arm.
 
-未更改 NOX 的生产验收。仍缺四批独立有效观测、真实成本凭据、真实模型与数据库持续运行证据，以及 Shadow、Canary、晋级和回滚验证。
+NOX production acceptance stayed unchanged. Four independent valid observations, actual cost receipts, sustained real model and database operation, shadow, canary, promotion and rollback verification remain outstanding.

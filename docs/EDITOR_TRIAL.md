@@ -1,55 +1,55 @@
-# 双指令改写与搜索器继承实验
+# Two-instruction edits and searcher inheritance
 
-本轮结论是保留原模型。酒店开发回放中，已测试的搜索器没有实现连续三次严格改善。进一步检查发现，本轮用于决定搜索器能否继承的三个来源任务，在当前预测器、更新公式、七个起点、打分与预算约束下，最多支持两次严格改善。
+Retain the original model. None of the tested searchers achieved three successive strict improvements in hotel development replay. Given the predictors, update formulas, seven starts, scoring and budget constraints, the three source tasks used for inheritance support at most two strict improvements.
 
-## 两种实验回答的问题不同
+## Two different experimental questions
 
-[前一次诊断](THREE_GENERATIONS.md)枚举的是已知酒店结果后，预测公式之间能否形成三次改善。196 条路径说明存在这类公式组合。这里先在来源域生成候选并锁定版本，再在酒店开发数据上评估。我们还单独检验生成公式的搜索器本身，检查它能否在相同起点产出更好的方案。
+The [previous diagnostic](THREE_GENERATIONS.md) counted paths between prediction formulas after seeing hotel outcomes. Its 196 paths establish feasibility for those formulas. Here we generate and freeze candidates on source domains before evaluating hotel development data. We also test whether the searcher itself produces better formulas from matched starting points.
 
-Rust 搜索器接收已成熟的开发反馈统计。每轮先登记三个不同提案，再提交相同列表评分。只在来源域累计 Brier 损失严格下降时修改公式。保留未采纳的提案及其各域损失。NOX 在同一机器上用分数运算重建提案、损失、选择与修正记录。两阶段登记可以检查回放一致性，无法提供外部托管证明。
+The Rust searcher receives mature development feedback statistics. Register three distinct proposals each round, then submit the same list for scoring. Change the formula only when cumulative source Brier loss strictly decreases. Keep rejected proposals and losses by domain. NOX reconstructs proposals, losses, selection and corrections using fractional arithmetic on the same machine. Two-stage registration checks replay consistency without establishing external custody.
 
-| 组别 | 改写与继承方式 |
+| Arm | Editing and inheritance |
 |---|---|
-| append | 原单指令追加。逐轮选择和最终得分与旧回放一致。 |
-| fixed | 固定三个操作模板，允许一次改写两条尾部指令。 |
-| evolved | 保留最优模板，将最弱模板换成最优模板首步与误差修正的组合。修正方向取自相对父代损失变化最差的来源。 |
-| gated | 在开发来源上重新比较新旧搜索器的子代，满足保护规则后才继承新模板。 |
-| reset | 与 gated 同样计分，每次从固定模板生成改写建议，作为不继承提案能力的对照。 |
+| append | Append one instruction. Round choices and final scores matched earlier replay. |
+| fixed | Use three fixed operation templates allowing edits to two trailing instructions at once. |
+| evolved | Keep the best template. Replace the weakest with the best template's first step plus a correction directed by the source with the worst loss change relative to the parent. |
+| gated | Recompare offspring of old and new searchers on development sources. Inherit only after passing safeguards. |
+| reset | Score as in gated but always generate edits from fixed templates to control for inheritance of proposal ability. |
 
-所有方案内层每次尝试三个候选，并评估同一父代。gated 和 reset 使用相同外层额度，比前三组多做继承检查。不同组的总算力和真实成本没有对齐。相同输入和模板在配对测试中复用结果。
+All inner loops evaluate three candidates and the same parent. Gated and reset share an outer budget with additional inheritance checks beyond the first three arms. Total compute and actual cost differ across arms. Paired tests reuse results for identical inputs and templates.
 
-## 结果
+## Results
 
-按银行、电信流失、在线购物的全部六种顺序演化。在十个酒店月份、23,096 笔订房记录上，把每个版本放回七个相同起点，包含空程序和六种单指令程序。每个月用五个月前和四个月前的数据构成同一编辑任务。酒店预测沿用延迟四个月更新的保护规则。搜索器不会收到当前月答案。历史开发样本已用过，七个起点重复使用同一批案例。
+Evolve across all six orders of banking, telecom churn and online shopping. Evaluate each version at seven common starts over ten hotel months and 23,096 reservations. Starts include the empty program and six single instructions. Each monthly editing task uses data from five and four months earlier. Hotel predictions retain the four-month delayed update safeguard. Searchers never see current-month answers. Seven starts reuse the same historical development cases.
 
-| 搜索器 | 七个起点的平均预期命中 | Brier 损失 |
+| Searcher | Mean expected hits over seven starts | Brier loss |
 |---|---:|---:|
-| 单步追加 | 857.229 | 0.176315 |
-| 双指令初始版本 | 859.692 | 0.176316 |
-| 直接继承三轮后的版本 | 858.787 | 0.176355 |
-| 带保护的继承及重置对照 | 859.692 | 0.176316 |
+| Single append | 857.229 | 0.176315 |
+| Initial two-instruction version | 859.692 | 0.176316 |
+| Direct inheritance after three rounds | 858.787 | 0.176355 |
+| Gated inheritance and reset control | 859.692 | 0.176316 |
 
-直接继承的六条路线都收敛到相同的末代模板。带保护的继承组共 18 次尝试，9 次至少一项退化，6 次只有损失改善，3 次完全持平。没有晋级，因此重置对照与继承组始终相同。无法据此区分两种提案机制的长期效果。
+All six direct lineages converged to the same final template. In 18 gated attempts, 9 regressed on at least one measure, 6 improved only loss and 3 tied completely. No promotion occurred. Reset and gated therefore remained identical, leaving long-term differences unresolved.
 
-两轮完整回放的报告逐字节一致。每轮共登记并复核 700 组三候选，含 54 次基本搜索、72 次保护组与重置组搜索、84 次来源验证和 490 次酒店配对测试。所有组的公式和搜索器三连升均为 0/6。
+Two complete replays produced byte-identical reports. Each registered and verified 700 candidate triplets covering 54 basic searches, 72 gated and reset searches, 84 source validations and 490 paired hotel tests. Every arm scored 0/6 for three successive formula or searcher improvements.
 
-## 为什么在当前来源任务上无法三连升
+## Why three gains are impossible on these source tasks
 
-在每个来源上汇总七个起点的结果。继承要求所有已出现来源的命中与损失均无退化，且至少一个来源同时增加命中并降低损失。前 10% 队列同分按比例分配命中，逐起点向下取整到百万分之一。来源验证与酒店任务使用不同的队列，前者汇总整个验证分区，后者按日。
+Pool results across seven starts per source. Require no regression on either metric for any source seen so far and strict improvement on both for at least one source. Allocate top 10% hits proportionally at ties and round down to millionths per start. Source validation queues cover the entire validation split. Hotel queues are daily.
 
-1. 每个模板由一到两条有方向的指令组成，合计 42 种。枚举三个不同模板的所有顺序，共 68,880 种搜索器。七个起点的长度至多为一，拼接后不会截断或冲突。用四种模板组在每个来源上与实际 Rust 运行交叉核对。
-2. 保留全部来源的完整成绩向量，再按来源出现的先后逐轮比较。只有以电信流失开头才可能跨过首轮。固定模板可达的不同成绩向量从 51 降至 2，第三轮为 0。允许高估和低估各自选择不同模板组时依次为 126、24、0。
-3. 再允许每个起点独立使用事后最有利的三模板组合。候选只有在另有两个候选损失不更低时才可排在第一位，平局顺序也计入，并保留原有父代和反馈保护。银行和购物的每个起点都只有一个可能命中值。电信只有三个起点各有两种可能命中值。穷举电信的指标组合后，严格改善深度为 2。只有电信能提供严格双指标收益，其他来源不能补上第三步。
+1. One or two directional instructions yield 42 templates. Enumerate all ordered triples of distinct templates for 68,880 searchers. Starts have length at most one, so concatenation neither truncates nor conflicts. Cross-check four template sets against actual Rust execution on every source.
+2. Retain full score vectors across sources and compare sequentially in arrival order. Only telecom churn can pass first. Distinct reachable vectors with fixed templates fell from 51 to 2 to 0. Allowing separate templates for overestimates and underestimates yielded 126, 24 and 0.
+3. Let each start use its best retrospective triplet. A candidate can rank first only when at least two others have no lower loss. Include tie ordering and retain parent and feedback protections. Each banking and shopping start has one possible hit count. Only three telecom starts allow two values each. Exhaustive telecom combinations cap strict improvement depth at 2. Telecom alone supplies strict joint gains. Other sources cannot add a third.
 
-这个上界只适用于本轮设定。下一轮应在开发区扩大基础预测器或加入能改变队列排序的特征，再做可行性检查。封存验证样本、原有结果与生产门槛均保持不变。本次没有独立验收、生产模型和数据库持续运行记录，也没有切流或发布。
+This bound applies only here. Expand base predictors or add features that change queue order in development, then reassess feasibility. Preserve sealed validation data, prior results and production thresholds. No independent acceptance, continuous production model or database records, routing changes or releases occurred.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 下按 [延迟权重回放](UPDATE_TRIAL.md)准备本地依赖和数据，第二条命令使用第一条命令输出的目录。
+Follow the [delayed-weight replay](UPDATE_TRIAL.md) instructions in CTOLoopRust. Supply the first command's output directory to the second.
 
 ```bash
 bash scripts/check-update.sh
 bash scripts/check-editor.sh target/update.5OLJxd0f
 ```
 
-检查脚本在新的 target/editor.* 目录中生成 events.jsonl、report.json、capacity.json。容量诊断只返回计数，不输出可供晋级的事后路径。
+The script creates events.jsonl, report.json and capacity.json in a fresh target/editor.* directory. Capacity diagnostics return counts only and withhold retrospective paths from promotion.

@@ -1,42 +1,42 @@
-# 相同候选额度下的学习策略搜索
+# Learning policy search with equal candidate budgets
 
-开发回放结论为保留原模型，独立验收 0/3。两个业务顺序产生了同一条三步路径，所有严格改善都来自购物开发集。15 个迁移评测分组中，没有一组连续三次同时提高预期命中并降低 Brier 损失。
+Retain the original model. Independent acceptance is 0/3. Two business orderings produced the same three-step path, with all strict gains coming from shopping development data. None of 15 transfer groups achieved three consecutive increases in expected hits alongside lower Brier loss.
 
-## 实验设计
+## Design
 
-[先前的实验](TRANSFER_SHIFT.md)用三档正则化强度训练特征对模型。这里沿用长期窗口、七个起点和历史校准集双指标选择规则。三个候选各自使用 24 步，分别改变字段对重复使用的惩罚、步长和正则化随训练变化的方式。每个候选有 27 种规则，三个位置共 19,683 种组合。规则编号为三个取值从 0 到 2 的参数按字典序排列的下标。
+The [earlier experiment](TRANSFER_SHIFT.md) trained feature-pair models at three regularization levels. Retain its long window, seven starting points and dual-metric historical calibration rule. Each of three candidates uses 24 steps varying the penalty for repeated field pairs, step size and regularization schedule. Each position has 27 rules for 19,683 combinations. Index rules lexicographically by three parameters ranging from 0 to 2.
 
-只在开发来源上计算候选的校准结果和评测结果。每项来源实际拟合 27 组三候选，再按位置复用它们的预测和选择证据。NOX 在同一主机按未合并的训练行复算。组合总数不代表独立实验次数。银行的 22,240 条拟合行只包含一种原始输入向量，后续校准和开发评测才分别有 6 和 30 种。未调整原有时间边界。
+Compute calibration and evaluation only on development sources. Fit 27 triplets per source, then reuse predictions and selection evidence by position. NOX recomputes unmerged training rows on the same host. Combinations are dependent. The bank's 22,240 fitting rows contain just one distinct raw input vector, rising to 6 in calibration and 30 in development evaluation. Preserve time boundaries.
 
-每一步加入一个来源，原有来源继续参与。对每个来源分别汇总七个起点，两项指标都不得退步，至少一个来源必须同时严格改善。三种搜索方式的每阶段上限均为 79 次组合评估，含父代重评。重置和单分支继承各检查 78 个改动。多分支保留最多三个不同父代，剩余名额轮流分配，失败分支立即终止。额度按未缓存的逻辑扫描量计算，未证明端到端运行成本相同。
+Add one source each step while keeping prior sources. Aggregate seven starts separately per source. Neither metric may regress and at least one source must improve strictly on both. Each of three searches allows 79 combination evaluations per stage including parent reevaluation. Reset and single-branch inheritance check 78 changes each. Multi-branch retains up to three distinct parents, distributing remaining slots round-robin and terminating failed branches immediately. Budgets count uncached logical scans. Equal end-to-end costs remain unproven.
 
-## 为什么不能计入三代验收
+## Why this cannot count toward three-generation acceptance
 
-六种顺序中，重置最多改善一次，单分支继承最多改善两次。多分支在购物先行的两种顺序得到下列同一路径。
+Across six orders, reset improved at most once and single-branch inheritance twice. Both shopping-first orders produced this same multi-branch path.
 
-| 组合 | 购物预期命中 | 购物 Brier |
+| Combination | Expected shopping hits | Shopping Brier |
 |---|---:|---:|
 | 0,0,0 | 11.5714 | 0.176900 |
 | 0,0,16 | 12.8571 | 0.176648 |
 | 0,0,25 | 13.2857 | 0.176534 |
 | 0,19,25 | 13.4286 | 0.176453 |
 
-银行和电信在这条路径上均无收益。单分支两步就可到达同一终点，额外一步不构成更高学习效率的证据。分支实验在看过前一轮开发结果后设计，复用了已评分的版本，新增版本在回放前锁定。所有数据均属开发数据。
+Banking and telecom gained nothing on this path. Single-branch reached the same endpoint in two steps. An extra step provides no efficiency evidence. Branching was designed after seeing earlier development results. It reused scored versions and locked new ones before replay. All data are developmental.
 
-下表比较上述路径的起点和终点。起点为上一轮长期模型，酒店数字按十个月汇总。
+Compare the endpoints below. The initial model uses the previous long window. Hotel totals cover ten months.
 
-| 迁移任务 | 起点命中 → 终点命中 | 起点 Brier → 终点 Brier |
+| Transfer task | Initial → final hits | Initial → final Brier |
 |---|---:|---:|
-| 邮件转化 | 17.00 → 17.00 | 0.008033 → 0.008033 |
-| Orange 流失 | 5.29 → 5.57 | 0.030769 → 0.030753 |
+| Email conversion | 17.00 → 17.00 | 0.008033 → 0.008033 |
+| Orange churn | 5.29 → 5.57 | 0.030769 → 0.030753 |
 | Form D 2023 | 63.00 → 58.50 | 0.041342 → 0.041292 |
 | Form D 2024 | 83.00 → 78.93 | 0.038652 → 0.038664 |
 | Form D 2025 | 81.56 → 82.70 | 0.037987 → 0.037979 |
-| 酒店取消 | 861.82 → 864.13 | 0.177479 → 0.177957 |
+| Hotel cancellation | 861.82 → 864.13 | 0.177479 → 0.177957 |
 
-## 本地复现
+## Local reproduction
 
-沿用先前实验本地文件和依赖，传入 check-update.sh 和 check-boost.sh 的输出目录。脚本在 target 下创建两份回放记录。固定摘要只用于本地回归检查，不能替代外部验收签名、真实模型与生产数据库运行证据或线上发布及回滚记录。
+Reuse prior files and dependencies and supply output directories from check-update.sh and check-boost.sh. The script creates two replay records under target. Pinned digests check local regressions only. External signatures, real model and production database evidence, releases and rollbacks remain separate requirements.
 
 ```bash
 bash scripts/check-policy-trial.sh target/update.XXXXXXXX target/boost.XXXXXXXX

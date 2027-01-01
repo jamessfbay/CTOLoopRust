@@ -1,12 +1,12 @@
-# 哪些决策值得增加搜索预算
+# Which decisions benefit from a larger search budget?
 
-**建议优先给补货回测增加候选数。** 邮件值得另找一批随机数据复核。挽留和 SEC 先保留小预算基线。没有把不同业务的美元、挽留率、命中数和库存成本合成一个总分。这里扩大的是本地候选搜索和可用训练样本，未提高付费额度，未测试更多大模型 token 的收益。
+**Prioritize more candidates for replenishment backtests.** Recheck email on fresh randomized data. Keep smaller baselines for retention and SEC. Report dollars, retention rates, hits and inventory costs separately. Only local candidate counts and training sample sizes increased. Paid limits stayed fixed. Additional LLM tokens were untested.
 
-## 先做框架对照
+## Framework comparison first
 
-沿用[三次模型更新实验](POOLED_TRIAL.md)冻结的 Qwen 输出、父代、六个基础候选、复试名单和历史。每个年份分别在 25%、50%、75%、100% 训练轨迹内比较。按模型排名、历史票数和组合成绩预排合法组合。每个预算只看相同顺序的前若干项。挑战者在两段练习合计的命中和平方误差两项都超过原胜者才有资格替换，多项通过时依次比较命中增量和误差降幅。0 档只保留原筛选。屏蔽年度标签，锁定所有预测后才计算 2023–2025 年成绩。
+Reuse frozen Qwen outputs, parents, six base candidates, shortlists and histories from the [three-update trial](POOLED_TRIAL.md). Compare within each year's 25%, 50%, 75% and 100% training paths. Prerank feasible combinations by model rank, historical votes and combination scores. Each budget takes a prefix of the same order. Require challengers to beat the original winner on cumulative hits and squared error across two practice periods. Rank qualifiers by hit gain then error reduction. Level 0 retains original screening only. Withhold annual labels until all predictions are locked before scoring 2023–2025.
 
-| 每轮挑战上限 | 12 组实测挑战数 | 拟合工作量，百万单位 | 相对原 1 档改变决策 | 相对父程序双指标胜出 | 相对 1 档双指标胜出 |
+| Challenge limit per round | Actual challenges across 12 groups | Million fitting units | Decisions changed vs level 1 | Joint wins vs parent program | Joint wins vs level 1 |
 |---:|---:|---:|---:|---:|---:|
 | 0 | 0 | 117.31 | 2 | 4 | 0 |
 | 1 | 12 | 141.17 | 0 | 4 | 0 |
@@ -15,66 +15,66 @@
 | 8 | 96 | 263.20 | 8 | 3 | 2 |
 | 15 | 140 | 331.57 | 8 | 3 | 2 |
 
-最大档实际每组有 8–14 个合法组合。与 1 档相比，2 组双指标改善，3 组双指标退步。全训练量的三年轨迹相对父程序双指标胜出由 3/3 降到 0/3。这里改的是单步挑战数，下一轮仍沿用原历史。不同训练轨迹使用重叠数据，不能当作独立重复，更不能把跨预算结果当作同预算递归提升。
+The maximum level had 8–14 valid combinations per group. Against level 1, 2 groups improved both metrics and 3 worsened both. On full data the three-year trajectory fell from 3/3 joint wins against the parent program to 0/3. Only single-step challenge counts varied. Subsequent rounds reused original history. Overlapping paths are dependent. Comparisons across budgets cannot demonstrate equal-budget recursive gains.
 
-工作量按各档单独运行估算。诊断、练习含落选者、年度父子程序拟合分别按训练行数 × 去重的程序前缀数 × 11 累加，每批至多七个改动加一个父代。未计模型训练、推理和审核，不等于整机时间或实付费用。
+Estimate each budget independently. Sum training rows × distinct prefixes × 11 for diagnosis, practice including rejected candidates and annual parent-child fits. Each batch allows seven edits and one parent. This excludes model training, inference and review and measures neither wall time nor actual spend.
 
-## 两个真实随机分组案例
+## Two real randomized cases
 
-由本轮助手编写规则模板，LLM-KEE 的 Rust 程序从训练集学习七个二值条件的分数。每个分数是条件成立和不成立时平均增量信号之差，分组少于 30 行时置零。先试全条件，再依固定顺序试不同子集，验证集选每个预算内信号合计最大的名单，同分优先较早方案。推理只需特征、整数权重和固定的同分排序，无需再调用模型。
+The assistant wrote rule templates. LLM-KEE's Rust program learns scores for seven binary conditions from training. Each score is the mean incremental signal difference between rows satisfying and failing the condition. Set it to zero for groups under 30 rows. Try all conditions first, then predefined subsets. Choose the list with the highest summed validation signal per budget, breaking ties by earlier order. Inference needs only features, integer weights and deterministic ties without further model calls.
 
-对 25%、50%、100% 的训练样本，各自单独运行 1、4、16、64 条候选，验证集、留出集和触达比例不变。四种候选顺序只做敏感性检查。下表采用事前固定的顺序 0 和全训练量。所有权重与名单摘要都在留出评分前冻结。NOX 对 96 个配置均给出 hold。这里使用过往开发实验已看过的留出集，近似 95% 区间按单项计算，未校正多重比较。
+Run 1, 4, 16 and 64 candidates separately for training fractions of 25%, 50% and 100%, holding validation, holdout and outreach rates fixed. Four orderings check sensitivity only. The table uses prespecified order 0 and full training. Freeze all weights and list digests before holdout scoring. NOX returned hold for all 96 settings. Development previously exposed these holdouts. Approximate individual 95% intervals lack multiple-comparison correction.
 
-| 候选数 | 邮件每名额增量消费，美元 | 对同额随机，美元 | 两个月增量挽留，百分点 | 对同额随机，百分点 |
+| Candidates | Incremental email spending per slot, USD | vs equal-size random, USD | Two-month retention gain, percentage points | vs equal-size random, percentage points |
 |---:|---:|---:|---:|---:|
 | 1 | 1.337 | +0.355 | 2.536 | +2.170 |
 | 4 | 1.337 | +0.355 | 1.074 | +0.708 |
 | 16 | 1.337 | +0.355 | 2.429 | +2.063 |
 | 64 | 1.891 | +0.909 | 2.201 | +1.835 |
 
-固定 64 条，训练量从 25% 到 50% 再到 100%，邮件增量消费分别为 0.995、0.995、1.891 美元，挽留为 −1.977、−2.317、+2.201 个百分点。不是单调的规模规律。全训练量下四种顺序的 Rust 拟合与验证耗时中位数，邮件从 20.57 到 38.85 毫秒，挽留从 7.87 到 10.12 毫秒。含子进程启动和序列化，不含数据装载、复核与推理，机器负载会影响读数。
+With 64 candidates and training increasing from 25% to 50% to 100%, incremental email spend was $0.995, $0.995 and $1.891. Retention changed by −1.977, −2.317 and +2.201 percentage points. Scaling was nonmonotonic. Median full-data Rust fitting and validation times across four orders rose from 20.57 to 38.85 ms for email and 7.87 to 10.12 ms for retention. These include startup and serialization, excluding loading, review and inference. Host load affects timing.
 
-### Hillstrom 邮件
+### Hillstrom email
 
-沿用 PERFIT-Bench 的画像隔离划分，37,358 人训练、13,226 人验证、13,416 人留出，固定 1,341 个名额。选择男装主题邮件，主题不表示收件人性别。随机分组三臂按 1/3 概率，用 3 × 两周消费 ×（分配到该主题的指示值 − 分配到不发邮件的指示值）计算每个名额的增量。另一主题贡献零。
+Reuse PERFIT-Bench's profile-disjoint split of 37,358 training, 13,226 validation and 13,416 holdout participants with 1,341 slots. Select the menswear email theme without implying recipient gender. Each randomized arm has probability 1/3. Estimate incremental spending per slot as 3 × two-week spending × (theme assignment indicator − no-email assignment indicator). The other theme contributes zero.
 
-64 个候选对应 39 个不同验证名单。选中规则如下，每个条件成立取 1，否则取 0，分数仅用于排序。
+64 candidates produced 39 distinct validation lists. In the chosen ranking below, indicators equal 1 when true and 0 otherwise.
 
 ```text
-优先分 = 63 × [历史消费 ≥ 300 美元]
-       + 21 × [原始 recency ≤ 6]
+Priority = 63 × [historical spending ≥ $300]
+         + 21 × [raw recency ≤ 6]
        + 18 × [newbie = 1]
        +  2 × [mens = 1]
 ```
 
-取前 10%，同分按 email-tie-v1 的行号摘要排序。匹配邮件 446 人，不发邮件 448 人。相对不发邮件，每名额估计增加 1.891 美元，区间 [0.178, 3.605]，乘以 1,341 个名额约 2,536.50 美元。相对同额随机每名额多 0.909 美元，区间 [−0.738, 2.556]。相对 1 条规则多 0.554 美元，配对区间 [−0.500, 1.608]。后两项均不能排除损失。估计净贡献可按增量消费 × 毛利率 − 触达成本 − 额外计算成本核算。未提供毛利和费用，没有发券或实际利润证据。
+Take the top 10%, breaking ties by email-tie-v1 row-number digest. Of these, 446 received the matching email and 448 received none. Estimated incremental spend versus no email was $1.891 per slot [0.178, 3.605], about $2,536.50 over 1,341 slots. Gains versus equal-size random selection were $0.909 [−0.738, 2.556] per slot and versus 1 rule $0.554 with paired interval [−0.500, 1.608]. Both comparisons allow losses. Estimate net contribution as incremental spending × gross margin − contact cost − additional computing cost. Margins and expenses are missing. No coupons or actual profit evidence.
 
-### Orange Belgium 外呼
+### Orange Belgium outbound calls
 
-11,896 人按原有画像哈希划分，3,965 人拟合，1,983 人验证，5,948 人留出。固定 1,189 个名额，输入为前七个匿名主成分是否大于零。用未分配外呼组减分配外呼组的加权流失均值估计两个月挽留。64 条相对 1 条变化 −0.335 个百分点，配对区间 [−3.024, 2.354]。只反映分配意向，不保证电话接通。限本地非商业研究，不输出客户名单和拟合模型。
+Profile hashes split 11,896 people into 3,965 fitting, 1,983 validation and 5,948 holdout with 1,189 slots. Inputs indicate whether each of seven anonymous principal components is positive. Estimate two-month retention as weighted churn without assignment minus churn with assignment. Comparing 64 rules with 1 yielded −0.335 percentage points [−3.024, 2.354] paired. Assignment cannot guarantee contact. Local noncommercial research only. No lists or fitted models exported.
 
-## UCI Online Retail 补货模拟
+## UCI Online Retail replenishment simulation
 
-用 Online Retail II 首表和 Online Retail 分别取从 2009-12-07、2010-12-06 开始的 51 个完整周。仅保留五位数字加可选字母的商品、正量正价非取消交易。前 20 周至少 12 周有销量，按销量取前 100 个商品。随后 12 周选规则，最后 19 周滚动检验。两年分别选规则，较早年份是追加的历史复核，同一零售商，不能代表跨商户泛化。
+Take 51 complete weeks from the first Online Retail II sheet starting 2009-12-07 and Online Retail starting 2010-12-06. Keep noncancelled positive-price, positive-quantity items with five-digit codes and optional letter suffixes. Select the top 100 by volume among items selling in at least 12 of the first 20 weeks. Select rules over 12 weeks and roll forward over the final 19. Select separately by year. The earlier year adds a historical check at the same retailer without establishing cross-retailer transfer.
 
-模拟用销量代理需求，周初立即补货，余货结转，缺货损失不延期。验证与检验分别从零库存开始。目标库存为过去 2、4、8 或 12 周的平均销量乘系数，加上平均绝对偏差乘安全系数，再向上取整。每周补货量为目标减现存量，最低为零。候选网格共 64 条。主设定为每缺一件罚 4，每周末持有一件计 1。未取得真实库存、缺货需求、供应周期和单位费用。
+Use sales as demand. Replenish immediately at week start, carry surplus and lose unmet demand without backorders. Start validation and testing separately at zero inventory. Round up mean sales over 2, 4, 8 or 12 weeks times a multiplier plus mean absolute deviation times a safety factor. Order the positive part of target minus stock. The grid contains 64 candidates. Charge 4 per missing unit and 1 per unit held at week end. Real inventories, unmet demand, lead times and unit costs are unavailable.
 
-| 历史周期 | 1 条成本 | 4 条 | 16 条 | 64 条 | 64 条降幅 | 成本降低商品数 |
+| Period | Cost with 1 rule | 4 rules | 16 rules | 64 rules | Reduction with 64 | Items saving cost |
 |---|---:|---:|---:|---:|---:|---:|
 | 2010 | 898,956 | 834,565 | 834,565 | 815,579 | 9.27% | 79/100 |
 | 2011 | 793,616 | 713,112 | 704,170 | 702,101 | 11.53% | 83/100 |
 
-基线按最近四周均值补货。64 条选出的目标分别为最近 4 周和 12 周均值的 1.25 倍，向上取整。缺货件数分别下降 25.00% 和 24.18%，但周末库存累计件周增加 59.16% 和 41.77%。去掉节约最多的单品后仍分别节约 77,906 和 83,943 个模拟成本单位。缺货罚值改为 2 并重新选规则，降幅仅 0% 和 2.98%。罚值为 8 时为 24.34% 和 31.33%。先核对实际成本比和库容，再决定是否扩大搜索。
+Baseline replenishment uses the last four weeks' mean. The 64-rule searches chose 1.25 times the 4- and 12-week means respectively, rounded up. Shortfalls fell 25.00% and 24.18%, but inventory unit-weeks rose 59.16% and 41.77%. Removing the top-saving item still saved 77,906 and 83,943 simulated units. Reselecting with shortage penalty 2 reduced costs by only 0% and 2.98%. At 8, reductions reached 24.34% and 31.33%. Verify actual cost ratios and capacity before expanding search.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 中运行 `bash scripts/check-budget-cases.sh` 可离线运行两个随机案例和两年补货模拟。先按 [POOLED_TRIAL.md](POOLED_TRIAL.md) 准备模型实验，传入其输出目录作为唯一参数可在商业案例前重放 SEC 对照。使用相邻仓库已校验的本地数据和 PERFIT-Bench 虚拟环境。实验在 target 下写入各自的计划、冻结摘要和评分，计时单独存放。无联网、客户触达、下单或生产操作。
+Run `bash scripts/check-budget-cases.sh` in CTOLoopRust for both randomized cases and both replenishment years offline. Prepare the [pooled trial](POOLED_TRIAL.md) and pass its output directory as the sole argument to replay SEC first. Use verified sibling data and PERFIT-Bench's virtual environment. Each trial saves its plan, frozen digest and scores under target, with timings separate. No network, customer contact, ordering or production activity.
 
-本轮冻结摘要如下。编译产物变化会改变摘要。
+Frozen digests vary with build artifacts.
 
-| 对照 | SHA-256 |
+| Comparison | SHA-256 |
 |---|---|
 | SEC | 501a17cd3b98302c53ffcc82e0742e8978224a7654298b6f11ba05d2523739e7 |
-| 随机案例 | 00ef19a9b016dbb37636eaab1768b34a48e5ab57658cd358d0ce28e0f8ae554d |
-| 2010 补货 | e075b2a6263a4568be0160bd5cf2adb7ac67fdda664a8abe51b02e99218acb65 |
-| 2011 补货 | 2451d4c59274cb9fa3a0dc2a67bd0202828b557ed69a0d341552a6cd9673e25d |
+| Randomized cases | 00ef19a9b016dbb37636eaab1768b34a48e5ab57658cd358d0ce28e0f8ae554d |
+| 2010 replenishment | e075b2a6263a4568be0160bd5cf2adb7ac67fdda664a8abe51b02e99218acb65 |
+| 2011 replenishment | 2451d4c59274cb9fa3a0dc2a67bd0202828b557ed69a0d341552a6cd9673e25d |

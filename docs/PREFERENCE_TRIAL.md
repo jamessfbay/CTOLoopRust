@@ -1,52 +1,52 @@
-# 按预测动作训练 Qwen 和选择规则
+# Training Qwen and selecting rules by prediction action
 
-本地历史回放，独立验收 0/3，保留原模型。分业务预测前两轮的命中和 Brier 分数均改善，第三轮没有变化。全局预测第一轮退步。评测年份已经用于多次开发，不能用来证明未见数据上的学习效率。
+Keep the original model after local historical replay. Independent acceptance is 0/3. Domain-specific hits and Brier improved in the first two rounds and stayed flat in the third. Global predictions regressed in round one. Reused development years cannot demonstrate efficiency on unseen data.
 
-## 本轮解决的问题
+## Problem addressed
 
-[上一轮](COUPLED_TRIAL.md)把规则放在 A 至 F 六个位置，轮换候选后模型仍然偏向 F。这次每个不同的预测动作只使用一条提示，包含业务范围、字段、混合比例以及累计、最差、最近两项指标的六个排名值。排名值越大越好。A 与 B 固定表示好和差，以两者下一词元分数之差排序。相同动作不重复计票，平分时取动作编号较小者。模型仍可能有措辞或字段偏好。
+The [previous experiment](COUPLED_TRIAL.md) rotated six rules through A–F but the model still favored F. Now give each distinct prediction action one prompt with scope, field, blend fraction and six ranks for cumulative, worst and recent performance on two metrics. Higher ranks are better. A and B always indicate good and bad. Rank by their next-token score difference. Count identical actions once and break ties by lower ID. Wording and field preferences remain possible.
 
-每轮先生成父代及六种改写的菜单。父代 Qwen 在练习任务中为每个动作打分。规则在练习期的累计命中收益、误差降幅都为正时才参与选择，按动作对其他不同动作的平均胜负得分排序。没有入围者就保留原规则。选出的规则会影响下一轮候选。
+Generate menus for the parent and six rewrites each round. Parent Qwen scores each action on practice tasks. Require positive cumulative hit gains and error reductions for eligible rules. Rank by mean win-loss score against other distinct actions. Retain the original if none qualify. The selected rule influences subsequent candidates.
 
-LLM-KEE 的 Rust 训练器 kee-preference 对每个练习任务中的动作两两比较。优选动作必须在两项指标上都严格超过行业基准和对手。每个有有效配对的任务总权重相同。训练目标为优选动作分数减去对手分数后的逻辑损失。只更新 Qwen3-1.7B Q8_0 最终 RMSNorm 的 2,048 个缩放值，最多 24 步，每项相对父代最多变动 12%。NOX 另算配对和近似目标的首尾损失。每一代重新加载完整 GGUF 并检查实际配对损失下降。前代权重和所选规则均传给下一轮。
+LLM-KEE's Rust kee-preference compares actions pairwise per practice task. Preferred actions must strictly beat both industry baseline and opponent on both metrics. Weight every task with valid pairs equally. Minimize logistic loss on preferred minus opposing scores. Update only 2,048 final RMSNorm scales of Qwen3-1.7B Q8_0 for up to 24 steps, limiting changes to 12% relative to the parent. NOX recomputes pairs and endpoint losses for the approximate objective. Reload full GGUF each generation and require lower actual pairwise loss. Carry forward weights and selected rule.
 
-## 观测
+## Observations
 
-| 开发年 | 已结算的练习期 | 有配对的任务 | 配对数 | 重新加载前后练习损失 | 规则增加权重的指标 |
+| Development year | Settled practice | Tasks with pairs | Pairs | Practice loss before → after reload | Increased rule weight |
 |---|---|---:|---:|---:|---|
-| 2023 | 2021–2022 | 11/12 | 33 | 0.6818 → 0.6780 | 最差命中 |
-| 2024 | 2023 | 2/6 | 2 | 0.6451 → 0.6251 | 最近误差降幅 |
-| 2025 | 2024 | 5/6 | 6 | 0.5985 → 0.5623 | 最差误差降幅 |
+| 2023 | 2021–2022 | 11/12 | 33 | 0.6818 → 0.6780 | Worst hits |
+| 2024 | 2023 | 2/6 | 2 | 0.6451 → 0.6251 | Recent error reduction |
+| 2025 | 2024 | 5/6 | 6 | 0.5985 → 0.5623 | Worst error reduction |
 
-各轮练习任务不同，损失只可在同一行比较。训练与重载共计 220 条提示，9,680 个输入词元。额外的原模型对照用 95 条提示，4,184 个输入词元。未测量同等总预算下达到目标质量需要的样本数或时间。
+Practice tasks vary. Compare losses only within rows. Training and reload used 220 prompts and 9,680 input tokens. The original-model control added 95 prompts and 4,184 input tokens. Sample counts or time to target quality at matched total budgets remain unmeasured.
 
-下表使用 28,519 条 Form D 历史申报数据和 117 周的开发回放。每周最多取前 10%，同分按比例分摊。分业务预测把基金和其他行业预测合并后竞争同一份周额度。各列均相对同年直接父代，命中增量和 Brier 降幅越大越好。
+Replay 28,519 Form D filings over 117 development weeks. Select up to 10% weekly with fractional ties. Domain-specific predictions combine funds and other industries under one quota. Compare each column to the same-year direct parent. Larger hit gains and Brier reductions are better.
 
-| 年份 | 分业务只换规则命中 | 只换模型命中 | 同时更新命中 | 同时更新 Brier 降幅 ×10⁶ | 全局同时更新命中 | 全局 Brier 降幅 ×10⁶ |
+| Year | Domain rule-only hits | Model-only hits | Joint hits | Joint Brier reduction ×10⁶ | Global joint hits | Global Brier reduction ×10⁶ |
 |---|---:|---:|---:|---:|---:|---:|
 | 2023 | +2.441 | 0 | +2.441 | +45.034 | −13.744 | −216.561 |
 | 2024 | 0 | +8.134 | +9.926 | +23.334 | 0 | 0 |
 | 2025 | 0 | 0 | 0 | 0 | 0 | 0 |
 
-第一轮分业务收益来自规则变化，39 周中有 12 周命中改善、17 周变差。第二轮模型权重改变了基金动作。只换模型的 Brier 降幅为 38.039 ×10⁻⁶，比同时更新时大。该轮练习只有两对监督信号，不能据此推断跨领域泛化。
+First-round domain gains came from rules. Of 39 weeks, 12 improved and 17 worsened on hits. Second-round weights changed the fund action. The model alone reduced Brier by 38.039 ×10⁻⁶, exceeding the joint update. Only two supervised pairs informed that round. Cross-domain generalization remains unproven.
 
-## 为什么第三轮停滞
+## Why round three stalled
 
-- 固定当轮输入，换回初始模型后，三轮选中的规则编号仍为 3、6、4，仅第三轮有一个练习任务改变动作。初始模型逆序重放第一轮的 A/B 分数最大差为 0。每组决策还对已有分数枚举了 720 种位置排列，这项检查没有重复调用 720 次模型。
-- 把父代与六项规则改写分别配上更新前后权重，每轮 14 种组合只产生 4、5、2 套不同的全局、基金、其他行业动作。换权重能改变动作的规则数分别为 0、5、0。
-- 第三轮选中的三个菜单与父代完全相同。所有组合中仅有另一套动作可选，它使分业务预期命中减少 0.220，Brier 增加约 57.76 ×10⁻⁶。该检查只用于诊断，禁止根据年度结果回选规则。
+- Restoring the initial model on fixed inputs still selected rules 3, 6 and 4. Only one round-three practice action changed. Reverse replay with the initial model yielded a maximum round-one A/B score difference of 0. Each decision also enumerated 720 positional permutations of existing scores without 720 new calls.
+- Pairing parent and six rewrites with old and new weights gave 14 combinations per round but only 4, 5 and 2 distinct global/fund/other action sets. Changing weights affected 0, 5 and 0 rules respectively.
+- The three selected round-three menus matched the parent exactly. The sole alternative lost 0.220 expected domain hits and increased Brier by about 57.76 ×10⁻⁶. This diagnosis cannot justify retrospective selection using annual scores.
 
-下一步应在练习期检测候选重复并扩展预测器种类，保留相同预算的冻结对照。已用过的年度数据继续只作开发诊断。独立验收服务、真实生产数据库、影子流量、灰度、晋级和回滚均未验证。
+Detect duplicate candidates during practice, expand predictor types and retain a frozen equal-budget control. Keep reused years for diagnosis only. Independent acceptance service, production database, shadow traffic, canaries, promotion and rollback remain unverified.
 
-## 本地复现
+## Local reproduction
 
-依赖与[上一轮](COUPLED_TRIAL.md)相同。CTOLoopRust 下执行以下命令，可省略最后一个参数来重新生成前序历史。
+Use [previous dependencies](COUPLED_TRIAL.md) and run from CTOLoopRust. Omit the final argument to regenerate prior history.
 
 ```bash
 bash scripts/check-preference.sh target/recursive.65gdudvu
 ```
 
-target/preference.* 下保留原始决策、日志、时间、三份 8 KiB 参数、四组评分、冻结对照和候选诊断。评分前重建模型摘要、配对、规则、决策及日志顺序。日志和复核程序都在本机，不能替代外部独立验收。两次运行可通过以下命令比较参数摘要、分数、动作及对照结果。
+target/preference.* retains raw decisions, logs, timings, three 8 KiB parameter sets, four score groups, frozen controls and candidate diagnostics. Reconstruct model digests, pairs, rules, decisions and log order before scoring. Local logs and review cannot replace independent acceptance. Compare two runs' parameter digests, scores, actions and controls as follows.
 
 ```bash
 ../PERFIT-Bench/.venv/bin/python -IB tests/check_preference.py target/recursive.65gdudvu target/preference.wcilfgud target/preference.i9s26gur

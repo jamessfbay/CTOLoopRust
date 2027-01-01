@@ -1,27 +1,27 @@
-# 限制整个学习流程的训练样本
+# Limiting training samples throughout learning
 
-本地开发诊断。保持原策略，独立验收仍为 0/3。使用[上轮实验](RESIDUAL_TRIAL.md)相同的 28,519 条历史开发样本。未开启保留评测或接入生产。
+Local development diagnostic. Retain the original policy. Independent acceptance remains 0/3. Reuse the [previous study's](RESIDUAL_TRIAL.md) 28,519 historical development examples without holdout evaluation or production access.
 
-上一次压力测试只在最终拟合时抽样，选择学习规则仍使用完整练习历史。这次先按每个半年度的发行人哈希排序，取四分之一、二分之一、四分之三或全部，再进行失败诊断、变体生成、练习筛选、规则继承和最终拟合。三种缩减比例各轮换四个起点，得到 12 条三轮轨迹。各轨迹重新从同一初始程序开始。年度开发集始终完整，年度结果不反馈给学习器。不同子集和同年评测有重叠，不能作为独立重复。
+The previous stress test subsampled only final fitting and used full practice history for selection. Here, sort issuers by hash within each half-year and select a quarter, half, three quarters or all before diagnosis, variant generation, practice selection, inheritance and fitting. Rotate four starting points per reduced fraction for 12 three-round trajectories starting from the same program. Keep annual development sets intact and withhold annual results from the learner. Overlapping subsets and shared years preclude independent replication.
 
-每轮比较原有父代和练习选出的子代。另用训练保留比例作为子代权重，其余权重分给父代，预测取最近的十万分之一。第三种方式只有在最近两个练习期汇总后，加权同时优于子代的命中和误差时才采用加权。所有分支继承相同的子代程序，混合只改变最终预测。上轮固定规则时的 11/36 与这里的从头学习分母含义不同。
+Compare the parent with the practice-selected child each round. Also blend predictions using the retained fraction as child weight and the remainder for the parent, rounding to the nearest hundred-thousandth. A third approach blends only if pooled results over two recent practice periods beat the child on both hits and error. All branches inherit the same child program. Only final predictions differ. The earlier 11/36 for fixed rules has a different denominator from retraining here.
 
-| 训练比例 | 原子代双指标改善 | 加权双指标改善 | 练习筛选后双指标改善 |
+| Training fraction | Child improved both | Blend improved both | Practice-selected blend improved both |
 |---|---:|---:|---:|
 | 25% | 3/12 | 4/12 | 3/12 |
 | 50% | 5/12 | 8/12 | 5/12 |
 | 75% | 4/12 | 4/12 | 4/12 |
-| 合计 | 12/36 | 16/36 | 12/36 |
+| Total | 12/36 | 16/36 | 12/36 |
 
-36 组中 29 组改变规则，7 组保留父代，均计入分母。与同年直接父代相比，原子代每组平均多命中 0.767 次，按案例加权的 Brier 降幅为 31.788 ×10⁻⁶。固定加权分别为 0.681 次和 26.708 ×10⁻⁶。练习筛选没有一次采用加权。固定加权仅有一条轨迹的三轮预测同时改善两项指标，原子代没有。加权结果未传给下一轮，因此不能据此认定学习效率连续提升。
+Of 36 comparisons, 29 changed rules and 7 retained the parent. Count all. Against same-year parents, children averaged 0.767 extra hits and a case-weighted Brier reduction of 31.788 ×10⁻⁶. Fixed blending yielded 0.681 and 26.708 ×10⁻⁶. Practice selection never chose blending. Only one fixed-blend trajectory improved both metrics in all three rounds versus none for unblended children. Blends never fed the next round, so sustained learning efficiency remains unproven.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 下使用已按 [Rust 实验说明](RESIDUAL_TRIAL.md) 构建的 kee-residual、本地 Form D 数据和相邻 NOX 复核程序。
+From CTOLoopRust use kee-residual built per the [Rust guide](RESIDUAL_TRIAL.md), local Form D data and the sibling NOX verifier.
 
 ```bash
 ../PERFIT-Bench/.venv/bin/python -IB tests/test_residual_budget.py
 ../PERFIT-Bench/.venv/bin/python -IB tools/residual_budget.py
 ```
 
-脚本在 target/budget.* 保存计划、各条轨迹、冻结摘要和评测结果。实际传入学习器的年度查询仅包含周次、发行人哈希和字段。NumPy 另算选中的父子程序在两期练习数据和年度查询上的预测，核对练习增益及预测摘要。第 13 条全量对照与上轮冻结记录逐轮相同。该诊断不含独立保管、实付成本和部署凭证。
+The script saves plans, trajectories, frozen digests and results under target/budget.*. Annual queries supply only week, issuer hash and fields. NumPy recomputes selected parent and child predictions for both practice periods and annual queries and checks gains and prediction digests. The 13th full-data control matched the prior freeze every round. Independent custody, actual costs and deployment receipts are absent.

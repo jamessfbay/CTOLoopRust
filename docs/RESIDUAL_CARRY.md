@@ -1,51 +1,51 @@
-# 复用练习反馈和继承加权预测
+# Reusing practice feedback and inheriting weighted predictions
 
-**采用快速回放作为本地对照。加权继承保留为实验选项。独立验收 0/3。** 使用[上轮低样本实验](RESIDUAL_BUDGET.md)的历史开发数据。未使用保留面板、生产流量或外部计费。模型选择依据仍是练习期的预期命中和 Brier 误差。
+**Use fast replay as the local control. Weighted inheritance remains experimental. Independent acceptance is 0/3.** Reuse [low-sample development data](RESIDUAL_BUDGET.md) without reserved panels, production traffic or external billing. Select by practice expected hits and Brier loss.
 
-## 快速回放
+## Fast replay
 
-原实现用两期诊断父代，另用两期练习比较六个新程序和父代。在下一轮开始时，上一轮的两期练习恰好成为新的诊断期。快速版本在同一条轨迹内保存入选程序的七组预测值，包含行业先验和六步更新结果。复用时核对时期和继承的程序摘要。每次切换样本或变更实验分支都会清空缓存。
+The original flow diagnosed the parent on two periods and compared six proposals with it on two others. Those practice periods become the next round's diagnostic periods. Within one trajectory cache seven prediction sets for the selected program, covering the industry prior and six updates. Check periods and inherited program digest before reuse. Clear caches on sample or branch changes.
 
-年度数据只需给直接父代与选中的子代评分。所有练习候选仍完整计算并计入搜索成本。年度评测先移除结果字段，全部轨迹冻结后统一评分。NOX 的 NumPy 复核从头拟合每个诊断期，也复核练习增益、选择、年度预测和工作量。
+Annual scoring needs only the direct parent and selected child. Fully compute and charge all practice candidates. Remove outcome fields before annual evaluation and score only after freezing every trajectory. NOX independently refits diagnostic periods in NumPy and checks practice gains, selection, annual predictions and workload.
 
-| 训练样本 | 对照组数 | 旧流程字段扫描量 | 快速流程字段扫描量 | 减少 |
+| Training sample | Comparisons | Original field scans | Fast field scans | Reduction |
 |---|---:|---:|---:|---:|
-| 25% 至 75% | 36 | 485,147,278 | 331,831,786 | 31.6% |
-| 全量 | 3 | 72,157,613 | 51,028,054 | 29.3% |
-| 合计 | 39 | 557,304,891 | 382,859,840 | 31.3% |
+| 25% to 75% | 36 | 485,147,278 | 331,831,786 | 31.6% |
+| Full | 3 | 72,157,613 | 51,028,054 | 29.3% |
+| Total | 39 | 557,304,891 | 382,859,840 | 31.3% |
 
-扫描量对每个拟合请求按训练行数 × 11 个候选字段 × 去重后的程序前缀数累计。每一步每个字段计一次，实际建表和评分会多次读数据。原流程每年计算两期诊断、两期练习和八个年度程序。快速版本只在首年计算诊断，两期练习仍评估同样的提案，年度只算入选的配对。此统计不涵盖进程通信、混合、独立复算或实际付费。工作量下降不能证明正式学习效率连续提高。
+Sum training rows × 11 fields × distinct program prefixes per fit. Count each field once per step although table construction and scoring reread data. Originally each year required two diagnostic periods, two practice periods and eight annual programs. Fast replay computes diagnostics only in year one, retains all practice proposals and evaluates only selected annual pairs. Counts exclude process communication, blending, independent checks and actual payments. Less work alone cannot establish successive efficiency gains.
 
-## 加权继承
+## Weighted inheritance
 
-此前的加权只调整最终输出。这次保留完整的程序顺序，逐步把父代和新程序的预测按样本比例混合。若样本比例为 q/4，则新值取 ((4−q) × 旧值 + q × 提案值 + 2) 整除 4。下一轮用混合后的各步误差找出需要修改的阶段，对最新程序提出六种改写，再以混合后的父代为参照比较两期累计增益。两项均严格改善才继承，否则保留现状。全量时只保留新程序。每条轨迹最多保留四个程序，超过单次请求上限时分批拟合。
+Previously only final outputs were blended. Now retain the program sequence and blend each step by sample fraction. For q/4 use integer division of ((4−q) × old + q × proposed + 2) by 4. Next round use blended step errors to target six rewrites of the latest program. Compare cumulative two-period gains against the blended parent. Inherit only strict improvements on both metrics. Full samples retain only the new program. Keep at most four programs per trajectory, fitting in batches above request limits.
 
-| 低样本轮次 | 快速对照胜过自身父代 | 加权继承胜过自身父代 | 加权对照同年快速版本的平均命中差 | 相同对照的 Brier 降幅 ×10⁶ |
+| Reduced-data round | Fast wins over own parent | Weighted wins over own parent | Mean weighted minus fast hits in same year | Corresponding Brier reduction ×10⁶ |
 |---|---:|---:|---:|---:|
 | 2023 | 2/12 | 3/12 | −0.054 | +5.963 |
 | 2024 | 5/12 | 8/12 | +0.783 | −13.506 |
 | 2025 | 5/12 | 4/12 | −2.316 | −46.039 |
 
-胜出要求预期命中增加且误差下降。三轮合计，加权继承对各自父代胜出 15/36，快速对照为 12/36。由于两条路线的父代已不同，必须另看同期直接比较。加权继承第三轮在两项指标上均落后，低样本总扫描量也增加约 12.7%。两种方案均无一条低样本轨迹连续三轮同时改善两项指标。全量两条路线完全一致。暂不将加权继承设为默认策略。
+Winning requires higher expected hits and lower error. Across three rounds weighted inheritance won 15/36 against its own parents versus 12/36 for fast replay. Different parents require direct comparisons too. Weighted inheritance lagged on both metrics in round three and increased reduced-data scans by about 12.7%. Neither approach improved both metrics for three consecutive reduced-data rounds in any trajectory. Full-data paths matched exactly. Keep weighted inheritance optional.
 
-## 复现
+## Reproduction
 
-与[原实验](RESIDUAL_TRIAL.md)使用同一环境。需要本地 Form D 归档、Rust 离线依赖和相邻的 LLM-KEE、NOX、PERFIT-Bench 仓库。在 CTOLoopRust 下运行以下命令。若不传目录，脚本先重新生成旧对照。
+Use the [original environment](RESIDUAL_TRIAL.md) with local Form D archives, offline Rust dependencies and sibling LLM-KEE, NOX and PERFIT-Bench. Run from CTOLoopRust. Omitting the directory regenerates the old control first.
 
 ```bash
 bash scripts/check-carry.sh target/budget.y2ct0zvi
 ```
 
-只运行快速版时，在构建两个 Rust 程序后执行以下命令。
+For fast replay only, build both Rust binaries and run the following.
 
 ```bash
 ../PERFIT-Bench/.venv/bin/python -IB tools/residual_fast.py
 ```
 
-本地快速回放保存在 `target/fast.pn5ey5uh`，两条路线的对照保存在 `target/carry.1i0kf92h`。目录名由运行时生成。复核命令如下。
+Fast replay used `target/fast.pn5ey5uh` and the comparison used `target/carry.1i0kf92h`. Directory names are generated at runtime. Verify as follows.
 
 ```bash
 ../PERFIT-Bench/.venv/bin/python -IB tests/check_carry.py target/carry.1i0kf92h target/budget.y2ct0zvi target/fast.pn5ey5uh
 ```
 
-复核使用单独的数值实现，仍与学习器共享开发面板和评分函数。全部结果仅用于开发，未签发任何生产授权。
+The verifier uses a separate numerical implementation but shares development panels and scoring functions with the learner. All results are developmental. No production authorization was issued.

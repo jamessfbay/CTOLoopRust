@@ -1,47 +1,47 @@
-# 三步特征改写与跨业务回放
+# Three-step feature rewrites and cross-domain replay
 
-**保留原预测，独立验收 0/3。** 在六种来源顺序中，只有电信流失 → 银行 → 在线购物形成三步连续改善。四条路径最终只有两个不同方案。全部十个冻结组合在五个迁移评测分组上共做了 50 次对照，没有一次同时提高前 10% 预期命中并降低 Brier 损失。
+**Keep the original predictions. Independent acceptance remains at 0/3.** Of six source orders, only telecom churn → banking → online shopping produced three consecutive improvements. Four paths ended in just two distinct solutions. Across five transfer evaluation groups, none of the 50 comparisons involving all ten frozen combinations both increased expected hits in the top 10% and reduced Brier loss.
 
-## 开发阶段突破了什么
+## What improved during development
 
-[上一轮实验](EDITOR_TRIAL.md)在原有更新公式和起点下最多支持两步。这里改变了候选空间并增加搜索计算量。Rust 用历史反馈前半段拟合残差，按带惩罚的残差平方和为每种方法选字段。可用方法有单字段、两字段、字段与分值、字段与模型分歧、两字段分箱距离、字段与分歧方向。每种方法使用 4、32、256 三种收缩强度。每个组合含三个方法及其强度，合计 816 个组合。后半段反馈用于选取 Brier 损失最低的修正，未严格改善则沿用输入预测。
+The [previous experiment](EDITOR_TRIAL.md) supported at most two steps with the existing update formula and starting points. This experiment changed the candidate space and increased the search budget. Rust fits residuals on the first half of historical feedback and selects fields for each method using a penalized sum of squared residuals. Methods use a single field, two fields, a field and a score, a field and model disagreement, the distance between two binned fields, or a field and the direction of disagreement. Each method uses shrinkage strengths of 4, 32 and 256. Selecting three method–strength pairs gives 816 combinations. The second half of the feedback selects the correction with the lowest Brier loss. If loss does not strictly improve, the input predictions stand.
 
-每个来源计算 18 项候选，在同一组七个起点比较父子版本。每个已加入的来源分别汇总七次，任一指标退步就拒绝，至少一个来源必须同时改善两项。七个起点共享样本。命中按并列名次随机分配的期望值计算，每个起点截断到百万分之一。银行、电信、购物开发集分别有 8,238、615、549 条，组合产生的不同命中值分别有 1、30、48 种。
+Each source yields 18 candidates. Parents and children are compared at the same seven starting points. Results are aggregated over seven runs for each source added so far. A regression on either metric rejects the child, and at least one source must improve on both. The seven starting points share samples. Hit counts are expectations under random tie breaking, truncated to six decimal places at each start. The banking, telecom and shopping development sets contain 8,238, 615 and 549 records and yield 1, 30 and 48 distinct hit counts across combinations, respectively.
 
-| 搜索方法 | 每轮处理 | 最多连续改善 |
+| Search method | Work per round | Longest improvement streak |
 |---|---|---:|
-| 调参损失排序，重置或继承 | 每个替换位置选一个提案，按顺序采用首个通过者 | 1 |
-| 同时参考开发命中和损失，重置或继承 | 同样检查三个提案 | 2 |
-| 保留所有通过的路径 | 每个存活父代检查全部 45 个单项替换 | 3 |
+| Rank by tuning loss, reset or inherit | Select one proposal per replacement position and take the first that passes in order | 1 |
+| Consider both development hits and loss, reset or inherit | Check the same three proposals | 2 |
+| Retain every passing path | Check all 45 single replacements for each surviving parent | 3 |
 
-保留分支共检查 1,485 次父子转换。成功顺序各轮检查 45、270、135 次，通过 6、3、4 次，去重后剩 6、2、2 个组合。另行穷举 816 个组合核对各轮可达数量。后两种方法直接使用开发评分来筛选，全部方法都使用开发结果决定继承。搜索成本未对齐，不能据此证明学习效率提升。
+Retaining branches required 1,485 parent–child checks. For the successful order, the three rounds checked 45, 270 and 135 transitions. Of these, 6, 3 and 4 passed, leaving 6, 2 and 2 distinct combinations. A separate exhaustive check of all 816 combinations verified the reachable counts per round. The last two methods use development scores directly for screening. All methods use development results to decide inheritance. Search costs differed, so the results cannot establish an improvement in learning efficiency.
 
-例如组合编号从 [0,4,8] 到 [0,4,6]、[0,6,7]、[6,7,13]，前两步的电信命中从 45.57 提高至 46.30、46.65。第二步银行没有变化。第三步购物命中从 11.66 提高到 12.00，Brier 从 0.171576 降至 0.170896。未加修正的购物模型命中为 13.00。每步相对于父代的改善并不保证超过原模型。
+For example, the combination IDs progressed from [0,4,8] to [0,4,6], [0,6,7] and [6,7,13]. Telecom hits rose from 45.57 to 46.30 and then 46.65 in the first two steps. Banking results stayed unchanged in step two. In step three, shopping hits rose from 11.66 to 12.00 and Brier loss fell from 0.171576 to 0.170896. The uncorrected shopping model scored 13.00 hits. Improving on each parent does not guarantee beating the original model.
 
-## 冻结后的迁移检查
+## Transfer checks after freezing
 
-搜索结束后登记所有路径，再加载迁移任务。每个任务仅接收冻结的三项候选组合，重新拟合本地参数。下表比较原预测与两种末代方案，数值为七个起点的均值，Brier 越低越好。
+All paths were registered after search and before loading transfer tasks. Each task received only a frozen combination of three candidates and refitted its local parameters. The table compares the original predictions with the two final solutions, averaged over seven starting points. Lower Brier loss is better.
 
-| 开发任务 | 条数 | 原预测命中 / Brier | [1,6,7] | [6,7,13] |
+| Development task | Records | Original hits / Brier | [1,6,7] | [6,7,13] |
 |---|---:|---:|---:|---:|
-| 邮件转化 | 13,226 | 17 / 0.008033 | 同原预测 | 同原预测 |
-| Orange 流失 | 1,163 | 5 / 0.030753 | 同原预测 | 同原预测 |
+| Email conversion | 13,226 | 17 / 0.008033 | Same as original | Same as original |
+| Orange churn | 1,163 | 5 / 0.030753 | Same as original | Same as original |
 | Form D 2023 | 9,247 | 62.27 / 0.041150 | 59.51 / 0.041257 | 59.61 / 0.041254 |
 | Form D 2024 | 9,275 | 81.04 / 0.038705 | 75.90 / 0.038870 | 75.90 / 0.038870 |
-| Form D 2025 | 9,997 | 81.56 / 0.037987 | 同原预测 | 同原预测 |
+| Form D 2025 | 9,997 | 81.56 / 0.037987 | Same as original | Same as original |
 
-邮件、Orange 和 2025 年披露任务的两个末代方案均在七个起点退回原预测。2023、2024 年披露任务全部采用修正，结果双指标退步。记录的查表次数只估算特征计算量，不能换算成端到端延迟或费用。
+Both final solutions reverted to the original predictions at all seven starts for email, Orange and 2025 filings. All runs for 2023 and 2024 filings applied corrections and regressed on both metrics. Lookup counts estimate only feature computation and cannot be converted into end-to-end latency or cost.
 
-- Hillstrom 仅使用原训练和验证分区，Orange 仅使用原训练半区的前十个主成分并重新分组。数据加载器校验完整文件。两者只作历史分类研究，不能推断触达增量、利润或商业使用权。参见 PERFIT-Bench 的 EMAIL_TRIAL.md 和 RETENTION_TRIAL.md。无客户明细、名单或模型发布。
-- Form D 只构造 2023–2025 开发年度，按发行人分开历史训练与评估。对每年前 39 周分别取前 10%，累计 90 天内出现修订的预期命中。前四个学期拟合分箱和类别频数，随后两个学期调参，最近两个学期分别拟合和筛选修正。训练结果在评估年前已成熟。未将历史预留分区用于选择或验收。
-- NOX 在同一主机复算特征选择、预测和继承判定。开发回放没有独立验收服务、真实生产数据库或在线流量证据。
+- Hillstrom uses only the original training and validation partitions. Orange uses the first ten principal components from the original training half and regroups the samples. The loader verifies the complete files. Both datasets support historical classification research only. They establish neither incremental outreach effects nor profit or commercial usage rights. See EMAIL_TRIAL.md and RETENTION_TRIAL.md in PERFIT-Bench. No customer details, lists or models were released.
+- Form D covers only the 2023–2025 development years. Historical training and evaluation use separate issuers. For each of the first 39 weeks of each year, the top 10% contribute expected hits for amendments within 90 days. The first four half-year periods fit bins and category frequencies, the next two tune parameters, and the last two fit and screen corrections, respectively. Training outcomes had matured before the evaluation year. Historical holdouts were kept out of selection and acceptance.
+- NOX recomputes feature selection, predictions and inheritance decisions on the same host. This development replay provides no evidence from an independent acceptance service, a production database or live traffic.
 
-## 本地复现
+## Local reproduction
 
-使用已有的 PERFIT-Bench 本地数据、含 NumPy 的虚拟环境、LLM-KEE 的 kee-synthesize 与 kee-portfolio 发布构建，以及 [更新实验](UPDATE_TRIAL.md) 输出目录。先执行 bash scripts/check-update.sh 获取该目录。然后在 CTOLoopRust 下运行以下命令，将参数替换为实际路径。
+Use the existing local PERFIT-Bench data, a virtual environment with NumPy, release builds of LLM-KEE's kee-synthesize and kee-portfolio, and the output directory from the [update experiment](UPDATE_TRIAL.md). Run `bash scripts/check-update.sh` first to obtain that directory. Then run the following commands from CTOLoopRust, substituting the actual paths.
 
 ```bash
 bash scripts/check-features.sh target/update.XXXXXXXX
 ```
 
-脚本离线构建三个 Rust 程序，在新的 target/features 子目录中写入 events.jsonl 和 report.json。检查器核对源码、程序摘要、登记顺序、组合替换、逐步指标及迁移结论。摘要固定本轮回归样本，未提供外部时间戳或独立见证。
+The script builds three Rust programs offline and writes events.jsonl and report.json in a new subdirectory of target/features. The checker verifies sources, binary digests, registration order, combination replacements, per-step metrics and transfer conclusions. The digests pin the regression samples for this round. They provide no external timestamp or independent attestation.

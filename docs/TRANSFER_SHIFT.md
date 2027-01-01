@@ -1,60 +1,60 @@
-# 迁移风险与学习窗口实验
+# Transfer risk and learning windows
 
-本轮继续保留原预测。长期窗口的特征对模型在 2024 年 Form D 开发数据上同时提高命中、降低 Brier 损失。其他任务未能复现这种改善。独立验收仍为 0/3。
+This round retains the original predictions. The long-window feature-pair model increased hits and lowered Brier loss on the 2024 Form D development data. Other tasks did not reproduce this improvement. Independent acceptance remains at 0/3.
 
-## 对照范围
+## Scope of comparison
 
-延续 [三步特征实验](FEATURE_TRIAL.md) 的两条最终方案，固定为 [1,6,7] 与 [6,7,13]。先复现原实验五组迁移评测的基线和两个方案，再加入酒店取消的十个月份。共计 66,004 条开发评测记录。七个起点复用同一批样本，分组之间也不假设统计独立。Form D 用前 39 周逐周计分，酒店按预订日计分，邮件和 Orange 各自合并计分。各组取前 10%，截止位置并列时用预期命中，Brier 越低越好。
+The two final solutions from the [three-step feature experiment](FEATURE_TRIAL.md) remain fixed at [1,6,7] and [6,7,13]. The experiment first reproduced the baseline and both solutions for the five original transfer groups, then added ten months of hotel cancellations. The development evaluations cover 66,004 records. Seven starting points reuse the same samples, and the analysis does not assume statistical independence across groups. Form D is scored weekly for the first 39 weeks, hotels by booking date, and email and Orange each as a single group. Each group uses the top 10% with expected hits for ties at the cutoff. Lower Brier loss is better.
 
-酒店使用九项预订特征，按月份依次切分。令评测月为 t，基础模型用截至 t−7 的记录拟合，t−6 调参，t−5 拟合残差，t−4 选择修正。核对所有训练结果均在 t 之前结算，并检查数据分组不重叠。此处与早期酒店实验使用的拟合窗口和输入不同，只与本轮同一基线配对。邮件转化与流失使用原研究数据分区，遵守原数据使用边界，不作触达效果或收益推断。
+The hotel task uses nine booking features and chronological monthly splits. For evaluation month t, the base model fits records through t−7, tunes on t−6, fits residuals on t−5 and selects corrections on t−4. Checks verify that all training outcomes settled before t and that the partitions do not overlap. The fitting windows and inputs differ from earlier hotel experiments, so comparisons use only this round's matched baseline. Email conversion and churn retain the original research partitions and data usage restrictions. No outreach impact or revenue is inferred.
 
-## 第一轮，减少错误迁移
+## Round one — reducing harmful transfer
 
-Rust 的 kee-shift 对完全相同的三项候选并行比较三种选择规则。loss 按校准集平方误差降幅择优。joint 要求同时增加该校准集上的预期命中。stable 还要求逐样本平方误差降幅之和大于其平方和开方的两倍。这是限制少数样本主导结果的启发式规则，未校正时间相关性和多次比较。规则均允许放弃修正。另一个加法模型用初始拟合收益给字段排序，按顺序更新残差，尝试三种收缩强度。
+The Rust program kee-shift compares three selection rules in parallel on the same three candidates. `loss` maximizes the reduction in squared error on the calibration set. `joint` also requires an increase in expected hits on that set. `stable` further requires the sum of per-sample squared error reductions to exceed twice the square root of the sum of their squares. This heuristic limits the influence of a few samples and does not correct for temporal correlation or multiple comparisons. All rules may decline a correction. A separate additive model ranks fields by initial fit gain, updates residuals in order and tries three shrinkage strengths.
 
-2024 年 Form D 两个旧方案从约 75.90 命中回到原预测的 81.04。2023 年两者仍有 3/7 个起点通过 stable，最终约 61.93、62.03 命中，均低于原预测 62.27，Brier 也更高。酒店的 [6,7,13] 从 loss 的 856.72 提高到 stable 的 865.41，原预测为 867.85。稳定性筛选减少了损失，加法模型未带来一致改善。
+For 2024 Form D, both earlier solutions returned from approximately 75.90 hits to the original 81.04. For 2023, both still passed `stable` at 3/7 starts and ended at approximately 61.93 and 62.03 hits, below the original 62.27 and with higher Brier loss. For hotels, [6,7,13] rose from 856.72 under `loss` to 865.41 under `stable`, against an original 867.85. Stability screening reduced the damage. The additive model showed no consistent improvement.
 
-## 第二轮，按剩余误差搜索特征对
+## Round two — searching for feature pairs using remaining errors
 
-kee-boost 从训练均值出发，每步扫描所有字段对，在 8 × 8 个格子内统计残差和与样本量。按正则化后的残差平方和选一个字段对，将表中修正量乘以 1/4，更新预测后重新搜索。运行 24 步，并比较 4、32、256 三档惩罚。短期用原残差拟合块，长期追加更早的基础拟合块及基础调参块。分箱只从基础拟合块学习。两组均排除本轮筛选块和评测答案。每个窗口只拟合一次，七个起点共享三个候选，与各自的输入预测比较。
+Starting from the training mean, kee-boost scans all field pairs at each step and accumulates residual sums and sample counts in an 8 × 8 grid. It selects one pair by regularized residual sum of squares, scales its table corrections by 1/4, updates predictions and repeats the search. It runs 24 steps and compares penalties of 4, 32 and 256. The short window uses the original residual fitting block. The long window adds the earlier base fitting and tuning blocks. Only the base fitting block determines bin boundaries. Both windows exclude the current screening block and evaluation labels. Each window is fitted once. Seven starts share three candidates and compare them against their respective input predictions.
 
-下表列出 joint 的全部业务结果。每格为预期命中与 Brier 损失，酒店为十个月命中之和与按行数加权的损失。
+The table gives all business results for `joint`. Each cell shows expected hits and Brier loss. Hotel hits are summed over ten months and loss is weighted by record count.
 
-| 开发分组 | 原预测 | 短期 | 长期 |
+| Development group | Original | Short window | Long window |
 |---|---:|---:|---:|
-| 邮件转化 | 17.00 / 0.008033 | 同原预测 | 同原预测 |
-| Orange 流失 | 5.00 / 0.030753 | 同原预测 | 5.29 / 0.030769 |
+| Email conversion | 17.00 / 0.008033 | Same as original | Same as original |
+| Orange churn | 5.00 / 0.030753 | Same as original | 5.29 / 0.030769 |
 | Form D 2023 | 62.27 / 0.041150 | 63.53 / 0.041702 | 63.00 / 0.041342 |
 | Form D 2024 | 81.04 / 0.038705 | 76.48 / 0.038938 | 83.00 / 0.038652 |
-| Form D 2025 | 81.56 / 0.037987 | 同原预测 | 同原预测 |
-| 酒店取消 | 867.85 / 0.177107 | 824.61 / 0.179650 | 861.82 / 0.177479 |
+| Form D 2025 | 81.56 / 0.037987 | Same as original | Same as original |
+| Hotel cancellations | 867.85 / 0.177107 | 824.61 / 0.179650 | 861.82 / 0.177479 |
 
-酒店长期 joint 只在 2016 年 9 月和 2017 年 4 月更改预测。前者多命中约 0.85，后者少命中约 6.88，两者的 Brier 均上升。按月原始指标保存在报告的 records 中。仅依赖校准集的排名和损失仍不能保证下一时间段有效。
+For hotels, long-window `joint` changed predictions only in September 2016 and April 2017. Hits increased by about 0.85 in the first month and fell by about 6.88 in the second. Brier loss rose in both. The report stores raw monthly metrics in `records`. Calibration rankings and loss alone cannot guarantee performance in the next period.
 
-## 第三轮，压缩重复计算
+## Round three — eliminating repeated computation
 
-同一分箱向量从相同初值出发，每步进入相同格子。Rust 保留该向量的出现次数和标签总和，按总残差更新，避免提前对平均标签取整。NOX 仍逐行重算，核对所有获选字段对和预测。检查器同时对照压缩前的候选输入、筛选选择及最终指标。扫描量只计入残差对训练行或合并向量的逐字段对累加，不包括分箱、聚合、查询、基线计算、审计和进程开销。
+Identical binned vectors start from the same value and enter the same cell at every step. Rust stores each vector's count and label sum and updates from the total residual to avoid rounding mean labels prematurely. NOX still recomputes each row and checks every selected field pair and prediction. The checker also compares candidate inputs, screening decisions and final metrics with the uncompressed results. Scan counts include only residual accumulation per field pair over training rows or merged vectors. They exclude binning, aggregation, lookups, baseline computation, auditing and process overhead.
 
-| 窗口 | 合并前残差扫描次数 | 合并后 | 减少 |
+| Window | Residual scans before merging | After merging | Reduction |
 |---|---:|---:|---:|
-| 短期 | 95,053,392 | 46,817,064 | 50.75% |
-| 长期 | 1,059,120,072 | 489,307,320 | 53.80% |
+| Short | 95,053,392 | 46,817,064 | 50.75% |
+| Long | 1,059,120,072 | 489,307,320 | 53.80% |
 
-两个窗口共 30 次拟合、2,160 次字段对选择均通过 NOX 的逐行复算。压缩前后 15 组的筛选选择、预测输入及评测指标一致。即使压缩后，长期窗口的该项工作量仍约为短期的 10.45 倍。
+Across both windows, all 30 fits and 2,160 field-pair selections passed row-by-row recomputation in NOX. Screening decisions, prediction inputs and evaluation metrics matched before and after compression in all 15 groups. Even after compression, the long window still required about 10.45 times as much work on this measure as the short window.
 
-## 复现
+## Reproduction
 
-需要原实验的本地归档、已构建的依赖及同级 NOX 复核代码。先按 FEATURE_TRIAL.md 得到上轮输出，再将示例中的目录替换为每一步打印的实际目录。
+Use the original local archives, prebuilt dependencies and verification code in the sibling NOX repository. Follow FEATURE_TRIAL.md to obtain the preceding output, then replace the example directories with the actual directories printed at each step.
 
 ```bash
 bash scripts/check-shift.sh target/features.XXXXXXXX
 bash scripts/check-boost.sh target/shift.XXXXXXXX
 ```
 
-这两次模型比较使用同一批已知开发评测。候选数和更新步数相同，总计算预算不同。分阶段实验也没有构成三代学习器递归改进的证据。NOX 与搜索器在同一台机器上运行，不能作为外部验收或生产验证。
+Both model comparisons use the same known development evaluations. Candidate counts and update steps match, but total compute budgets differ. These experimental stages do not establish recursive improvement across three learner generations. NOX runs on the same machine as the search process and cannot serve as external acceptance or production validation.
 
-## 与 L5 验收的差距
+## Remaining gaps for L5 acceptance
 
-对照 NOX/docs/META_LEARNING.md 中的独立样本保管与配对测量要求，本次 66,004 条开发记录均视为已暴露数据，不能进入后续独立验收集。当前的 24 次迭代只在同一个模型内选择字段对。两种训练窗口共享开发案例，也没有外部签署的成本记录。
+Under the independent sample custody and paired measurement requirements in NOX/docs/META_LEARNING.md, all 66,004 development records are considered exposed and must stay out of future independent acceptance sets. The current 24 iterations select field pairs within a single model. The two training windows share development cases and lack externally signed cost records.
 
-独立验收需要一份基线和连续三份后代记录，冻结同一目标、评估器及候选、实验和计算上限。每代在全新案例上对照直接父代，用一致的输入、反馈与起点复算，保留失败候选的成本。总效率与每案例效率均须连续上升。还需单独验证真实模型、生产数据库、Shadow、Canary、晋级和回滚。本实验没有修改这些判定条件。
+Independent acceptance requires one baseline record and three successive descendant records with the same frozen objective, evaluator and limits on candidates, experiments and compute. Each generation must be compared with its immediate parent on fresh cases using identical inputs, feedback and starts, including the costs of failed candidates. Both overall efficiency and per-case efficiency must increase consecutively. Real models, the production database, shadow traffic, canary rollout, promotion and rollback also require separate verification. This experiment leaves those criteria unchanged.

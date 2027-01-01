@@ -1,78 +1,78 @@
-# 高频值分箱的三代开发实验
+# Three development generations of binning frequent values
 
-**结论为暂缓晋级，独立验收 0/3。** 在 Criteo 广告数据上，逐代改动输入编码可以降低预测误差。尚无证据说明学习算法本身在等成本下连续三代变得更有效率。
+**Hold promotion. Independent acceptance is 0/3.** Changing input encoding across generations reduced prediction error on Criteo advertising data. The experiment cannot establish three successive gains in the learning algorithm's efficiency at equal cost.
 
-## 数据与比较方式
+## Data and comparisons
 
-沿用同级 PERFIT-Bench 仓库的 ADS_TRIAL.md 和 criteo_data.py。来源为 Diemert 等人的 Criteo Uplift v2.1 匿名抽样数据，CC BY-NC-SA 4.0，仅用于离线研究。适配器校验完整压缩包和表，仅将原训练分区的 8,387,900 行用于本实验。验证和测试分区不参与拟合、搜索或评分。
+Use ADS_TRIAL.md and criteo_data.py in the sibling PERFIT-Bench checkout. Diemert et al.'s anonymized Criteo Uplift v2.1 sample is licensed CC BY-NC-SA 4.0 and used only for offline research. The adapter checks the full archive and table. Only the original training partition's 8,387,900 rows enter the experiment. Validation and test partitions stay outside fitting, search and scoring.
 
-- 按原始 f0 到 f11 的完整特征组合分组。桶 0 的 1,397,397 行用于拟合并确定分界值。桶 1 和 2 再分成三个搜索组，分别有 932,193、932,478、932,053 行。
-- 每套方法先锁定完整路径，再在桶 3、4、5 上分别比较当代与直接父代，共 4,193,779 行。三个桶各有 1,397,485、1,396,419、1,399,875 行。相同原始组合不跨桶，分箱后仍可能重合。没有时间或客户身份隔离证明。不同方案复用这些开发数据。
-- Rust 对相同编码的样本合并计数，每步比较 66 个字段对，共更新 24 步。每个字段可选普通八分位分箱，或给最常见值单独一箱、其余值按七分位分箱。每轮尝试切换一个字段，共 12 种改动。搜索规则和优化器由人设定。
-- 转化为主目标。访问预测复用编码，另行拟合。同一批记录上的第二个目标不能证明跨业务迁移。预测只用 12 个输入字段。命中为预测分数前 10% 的预期正例数，边界同分按比例计入。Brier 为概率预测均方误差。两项都严格改善才记为开发改善。结果不能解释为广告增量收益。
+- Group by complete raw combinations of f0 through f11. Fit and determine cutoffs on bucket 0 with 1,397,397 rows. Split buckets 1 and 2 into three search groups with 932,193, 932,478 and 932,053 rows.
+- Lock each method's entire path before comparing each generation with its immediate parent on buckets 3, 4 and 5 respectively. These contain 1,397,485, 1,396,419 and 1,399,875 rows, totaling 4,193,779. Raw combinations never span buckets but binned ones can overlap. Time and customer separation are unverified. Methods reuse development data.
+- Rust pools counts for identical encodings and compares 66 field pairs at each of 24 updates. For each field either use eight quantile bins or isolate the mode and partition remaining values into seven quantiles. Try 12 single-field switches per round. Humans specify search rules and optimizer.
+- Conversion is primary. Visit prediction reuses the encoding with a separate fit. A second target on the same records cannot establish transfer across businesses. Predict with only the 12 inputs. Hits count expected positives in the top 10%, weighting boundary ties proportionally. Brier is mean squared probability error. Require strict gains on both for development improvement. No incremental advertising return can be inferred.
 
-## 方案一，按当轮搜索组的转化表现选择
+## Method one — select by conversion in the current search group
 
-通过双指标筛选后优先选 Brier 最低者。依次调整 f4、f11、f2。下表按当代减父代报告命中差，按父代减当代报告 Brier 降幅，均为正才有利。
+Choose the lowest Brier among candidates passing both criteria. The sequence changed f4, f11 and f2. Hit changes subtract parent from child. Brier reductions subtract child from parent. Both should be positive.
 
-| 代 | 转化命中差及近似区间 | 转化 Brier 降幅 ×10⁶ | 访问命中差及近似区间 | 访问 Brier 降幅 ×10⁶ | 搜索残差扫描次数 |
+| Generation | Conversion hit change and approximate interval | Conversion Brier reduction ×10⁶ | Visit hit change and approximate interval | Visit Brier reduction ×10⁶ | Search residual scans |
 |---|---:|---:|---:|---:|---:|
 | G1 | −8.38 [−28.74, 11.98] | 137.37 | +3.43 [−119.20, 126.06] | 47.64 | 99,953,568 |
 | G2 | +4.22 [−13.72, 22.15] | 31.89 | +12.25 [−56.45, 80.96] | 9.60 | 137,054,016 |
 | G3 | +1.65 [−18.57, 21.87] | 6.37 | +88.86 [−17.22, 194.94] | 272.12 | 158,544,144 |
 
-按原始特征哈希分成 128 组，每次删一组，重算排名边界并按原样本量折算命中。区间为配对差加减 1.96 倍 jackknife 标准误，仅作敏感性分析。未校正多次选择、训练波动或广告活动聚类。访问第一代仅 85/128 次删组后仍有双指标改善。
+Hash raw features into 128 groups, drop each group in turn, recompute ranking cutoffs and rescale hits to original sample size. Intervals use paired differences ± 1.96 jackknife standard errors for sensitivity only. No adjustment covers multiple selections, training variation or campaign clustering. First-generation visits improved on both metrics in only 85/128 omissions.
 
-搜索计入父代和全部失败候选，扫描次数为压缩后的特征组合数乘以 66 × 24。首次运行三轮打包和拟合的 CPU 用时约为 1.87、1.94、2.11 秒，不含分箱、评分和复核。不同轮次的实际工作量不同。
+Count the parent and all failed candidates. Scans equal compressed combinations × 66 × 24. Initial CPU times for packing and fitting were about 1.87, 1.94 and 2.11 seconds, excluding binning, scoring and review. Workloads varied across rounds.
 
-### 固定编码对照
+### Fixed encoding controls
 
-每行在三个评分桶分别排名，再合计命中并按记录数加权计算 Brier。固定使用 f11 的结果是事后比较。每轮从头搜索单个字段的对照依次选中 f4、f11、f4。
+Rank each row separately within three scoring buckets, sum hits and weight Brier by record count. Fixed f11 was a post hoc comparison. Restarting single-field search each round chose f4, f11 and f4.
 
-| 固定方案 | 转化命中 | 转化 Brier | 访问命中 | 访问 Brier | 单次拟合残差扫描次数 |
+| Fixed method | Conversion hits | Conversion Brier | Visit hits | Visit Brier | Residual scans per fit |
 |---|---:|---:|---:|---:|---:|
-| 原始 | 10595.25 | 0.002696660 | 149980.61 | 0.031379904 | 5,483,808 |
-| 仅 f11 | 10620.70 | 0.002560218 | 150008.61 | 0.031357337 | 6,410,448 |
-| 方案一 G3 | 10606.31 | 0.002518442 | 150481.32 | 0.031065722 | 12,762,288 |
-| 全部 12 个字段 | 10612.27 | 0.002509552 | 152273.26 | 0.030468870 | 91,531,440 |
+| Original | 10595.25 | 0.002696660 | 149980.61 | 0.031379904 | 5,483,808 |
+| f11 only | 10620.70 | 0.002560218 | 150008.61 | 0.031357337 | 6,410,448 |
+| Method one G3 | 10606.31 | 0.002518442 | 150481.32 | 0.031065722 | 12,762,288 |
+| All 12 fields | 10612.27 | 0.002509552 | 152273.26 | 0.030468870 | 91,531,440 |
 
-一次性调整全部字段的单次拟合开销约为方案一 G3 的 7.17 倍，但小于方案一三轮搜索之和，且四项汇总指标均优于方案一 G3。仅 f11 在表中转化命中最高。选择基线时须区分从头搜索成本和重复拟合成本。
+Changing all fields cost about 7.17 times as much per fit as method one G3, yet less than its three searches combined, and beat G3 on all four aggregates. Using f11 alone gave the most conversion hits. Distinguish initial search cost from repeated fitting cost when selecting controls.
 
-## 方案二，同时筛选转化与访问
+## Method two — screen conversions and visits jointly
 
-观察方案一后加入四项指标的最小相对增益作为选择依据。每种改动各拟合两个目标，计算量并未配平。第一轮选 f9，第二轮无改动通过并保留父代，第三轮加 f2。转化命中差为 −28.68、0、+7.52，访问为 +64.02、0、+194.96。第二轮未产生新一代。
+After method one, select by the smallest relative gain across four metrics. Fit both targets for each change without matching computation. Round one chose f9. Round two retained the parent because nothing passed, so it produced no new generation. Round three added f2. Conversion hit changes were −28.68, 0 and +7.52. Visit changes were +64.02, 0 and +194.96.
 
-## 方案三，限制残差扫描量并保护最弱分组
+## Method three — cap residual scans and protect the weakest group
 
-这是看过前两套结果后设计的探索。三个搜索组在每轮都参加选择。预先计算压缩后的组合数，先为父代留出预算，其余候选按扫描次数从少到多加入。每轮上限取方案一首轮的 99,953,568 次。选择三个搜索组中命中与 Brier 最小相对改善最大的候选，任何一项没有改善即否决。缓存只用于同一训练分区、同一目标和相同编码，复用时仍全额占用预算。
+This exploration followed both earlier results. Use all three search groups every round. Precompute compressed combination counts, budget for the parent first and add candidates in ascending scan order. Cap each round at method one's initial 99,953,568 scans. Maximize the minimum relative improvement in hits and Brier across groups. Reject any non-improvement. Cache only identical training splits, targets and encodings. Charge full budget for reuse.
 
-第三轮 8 个候选均未通过，保留 G2。看到这一结果后，另试将这 8 个候选的转化预测分别与父代按 25%、50%、75% 候选权重混合，用相同搜索规则从 24 种组合中选出一个。完整回放先固定选择，再评分。下表最后一行是这次追加实验，与 G2 直接比较。
+All 8 third-round candidates failed, retaining G2. A follow-up blended each candidate's conversion prediction with the parent at candidate weights of 25%, 50% and 75%. Apply the same selection rule to 24 blends. Lock selection before scoring full replay. The last row compares this follow-up directly with G2.
 
-| 轮次 | 选择 | 转化预期命中，父代 → 子代 | 命中差近似区间 | Brier 降幅 ×10⁶ | 访问命中差 |
+| Round | Choice | Expected conversion hits, parent → child | Approximate hit change interval | Brier reduction ×10⁶ | Visit hit change |
 |---|---|---:|---:|---:|---:|
 | G1 | f11 | 3451.585 → 3467.007 | [−8.12, 38.97] | 144.820 | −2.68 |
-| G2 | 再加 f5 | 3572.394 → 3573.066 | [−4.54, 5.88] | 1.504 | −7.11 |
-| G3 原始 | 不变 | 3584.631 → 3584.631 | [0, 0] | 0 | 0 |
-| G3 追加 | G2 占 25%，加 f2 的模型占 75% | 3584.631 → 3584.849 | [−19.07, 19.51] | 6.864 | +88.77 |
+| G2 | Add f5 | 3572.394 → 3573.066 | [−4.54, 5.88] | 1.504 | −7.11 |
+| Original G3 | Unchanged | 3584.631 → 3584.631 | [0, 0] | 0 | 0 |
+| Follow-up G3 | 25% G2 and 75% model adding f2 | 3584.631 → 3584.849 | [−19.07, 19.51] | 6.864 | +88.77 |
 
-各行使用不同评分组，只能比较同一行的父子代。追加方案三轮的转化点估计均改善，命中差的区间全部包含零。第三轮删组时仅 82/128 次维持双指标改善。没有理由把这三轮记作独立通过。
+Scoring groups differ across rows. Compare only within each parent-child pair. All three conversion point estimates improved on the follow-up path, but every hit interval included zero. Only 82/128 third-round omissions preserved both gains. None of this qualifies as three independent passes.
 
-| 轮次 | 预算内模型数（含父代） | 新拟合数 | 计入预算的扫描次数 | 实际扫描次数 |
+| Round | Budgeted models including parent | New fits | Charged scans | Actual scans |
 |---|---:|---:|---:|---:|
 | G1 | 13 | 13 | 99,953,568 | 99,953,568 |
 | G2 | 11 | 9 | 91,542,528 | 79,648,272 |
 | G3 | 9 | 6 | 91,653,408 | 68,031,216 |
 
-转化搜索共实际扫描 247,633,056 次，比方案一的 395,551,728 次减少 37.4%。未扣除缓存时计费为 283,149,504 次。追加组合复用已拟合的转化模型，增加了打分和选择成本，推理时还须使用两个模型。扫描量不含预估成本、跨组评分、访问模型、验证和组合运算，不能据此声称端到端加速。此方法改变了特征与预测组合，没有自动改写学习算法。
+Conversion search used 247,633,056 actual scans, down 37.4% from method one's 395,551,728. Before cache savings it charged 283,149,504. Blends reuse fitted models but add selection and scoring work and require two models at inference. Scan counts exclude cost estimation, cross-group scoring, visit models, verification and blending. They cannot establish end-to-end speedup. The method changed features and prediction combinations while leaving the learning algorithm itself fixed.
 
-## 本地复现与验收边界
+## Local reproduction and acceptance limits
 
-需要相邻的 NOX、PERFIT-Bench 仓库，后者已有 data/criteo-v2.1.csv.gz、DuckDB 2.0.1 和 NumPy。默认使用 PERFIT-Bench/.venv/bin/python，可通过 PYTHON 指定解释器。Rust 依赖须已在本地缓存。在 CTOLoopRust 根目录运行以下命令。
+Use sibling NOX and PERFIT-Bench with data/criteo-v2.1.csv.gz, DuckDB 2.0.1 and NumPy in the latter. Default to PERFIT-Bench/.venv/bin/python or set PYTHON. Cache Rust dependencies locally. Run from the CTOLoopRust root.
 
 ```bash
 bash scripts/check-atoms.sh
 ```
 
-脚本执行 Rust 格式、测试、Clippy、离线构建和 Python 合成测试，在 target 下新建 atoms、paired-atoms 和 robust-atoms 三类目录，各含 events.jsonl、report.json 和 timing.json。保留脚本打印的三个实际路径后，可按相同顺序传给 tests/check_atoms.py 复核。报告与日志固定摘要用于回归检查。计时只校验结构和非负有限值。
+The script runs Rust formatting, tests, Clippy, offline builds and synthetic Python tests. New atoms, paired-atoms and robust-atoms directories under target each contain events.jsonl, report.json and timing.json. Supply the three printed paths in order to tests/check_atoms.py. Pinned report and log digests check regressions. Timing checks cover only structure and finite nonnegative values.
 
-NOX 的 tools/operations/atoms_review.py 在同一主机另行复算训练步骤与评分。这里没有独立验收服务签名、真实生产模型和数据库持续运行记录，亦无 Shadow、Canary、晋级或回滚证据。下一次独立实验应事前固定组合规则与总成本上限，使用新来源的隔离数据，保留仅 f11、全部字段、重置搜索以及等推理成本的双模型对照。
+NOX tools/operations/atoms_review.py recomputes training steps and scores on the same host. Independent signatures, continuous production model and database records, shadow, canary, promotion and rollback evidence remain absent. Prespecify blend rules and total cost for the next independent trial. Use isolated data from fresh sources and controls covering f11 alone, all fields, reset search and two models at equal inference cost.

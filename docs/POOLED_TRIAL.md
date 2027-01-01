@@ -1,37 +1,37 @@
-# 三次模型更新的直接父代对照
+# Three model updates against their direct parents
 
-在 28,519 条已使用过的 SEC 开发样本上，三次更新均降低了训练损失。12 组年度对照只有一组改变最终程序，该组命中增加、误差上升。**相对上一版模型的双指标胜出为 0/12，独立验收仍为 0/3。** 保留现有策略。
+All three updates lowered training loss on 28,519 reused SEC development cases. Only one of 12 annual comparisons changed the final program, raising hits and error together. **Dual-metric wins against the previous model were 0/12. Independent acceptance remains 0/3.** Retain the existing policy.
 
-## 如何区分模型和搜索的贡献
+## Separating model and search effects
 
-沿用[联合回放](UNIFIED_TRIAL.md)的四条训练轨迹和相同的候选预算。25%、50%、75%、100% 的训练子集相互重叠，每年评测样本共用，不能将四条轨迹视作四次独立实验。模型使用 Qwen3-1.7B-Q8_0。
+Reuse four [joint replay](UNIFIED_TRIAL.md) trajectories and candidate budgets with Qwen3-1.7B-Q8_0. Training subsets at 25%, 50%, 75% and 100% overlap and share annual evaluation samples. The four trajectories are dependent.
 
-* 先用 2020 年诊断和 2021 年练习做一次预训练更新，清空搜索历史，保留模型更新。随后每年用上一年已结算的两段练习选择程序，2023、2024 年的练习同时用于训练下一版模型。2025 年仅评估。每年先锁定提案，再取第二期反馈。年度查询去标签，全部年度预测冻结后评分。
-* 每年比较同一程序、同一候选和同一搜索历史上的三个选择器。记录中的 heuristic 不使用当轮模型建议，base 使用直接父代模型，joint 使用更新后的模型。历史由 joint 路径提供。程序父代是本轮开始前的程序，能反映搜索总收益。只有 joint 对 base 可以隔离当轮换模型的效果。
-* Rust 的 kee-pooled 在六次轮换后先还原顺序，对分数求均值。对有两期实测的三个原候选和一个实际挑战组合，只有胜方相对父程序为正且两项指标都严格超过对方，才形成偏好。没有第二期结果的原候选不参与。按轨迹等权最小化成对逻辑损失。组合使用两个成员分数均值，无法独立表达协同收益。
-* 仅更新最后一层 RMSNorm 的 2,048 个参数，单步最多改变父代绝对值的 12%。NOX 复算偏好、优化前后的近似损失和实际模型重载损失。每次重载后损失必须降低。模型原件不修改，结束后重新加载原件并核对指纹和输出。
+* Pretrain once using 2020 diagnostics and 2021 practice. Clear search history but keep updated weights. Each year select programs using two settled practice periods from the prior year. Practice in 2023 and 2024 also trains the next version. Reserve 2025 for evaluation. Lock proposals before second-period feedback. Remove annual labels and score after freezing all predictions.
+* Compare three selectors with identical programs, candidates and search history each year. Heuristic ignores current model advice, base uses the immediate parent model and joint uses the update. All share joint history. The starting program measures total search gains. Only joint versus base isolates the current model change.
+* Rust kee-pooled restores order after six rotations and averages scores. Compare three original finalists and one tested combination with two periods of evidence. Require the preferred option to improve on the parent and strictly beat its rival on both metrics. Exclude originals without retests. Minimize pairwise logistic loss with equal trajectory weights. Averaging two member scores cannot independently represent synergy.
+* Update only 2,048 final RMSNorm parameters, limiting changes to 12% of each parent's absolute value per step. NOX recomputes preferences, approximate losses before and after optimization and actual loss after reload. Require a decrease after every reload. Preserve the original, then reload it and verify fingerprints and outputs.
 
-## 本地结果
+## Local results
 
-| 更新后评测年份 | 训练偏好数 | 训练损失，更新前 → 重载后 | 对父模型改变排名 | 改变组合 | 改变最终程序 | 对父程序双指标胜出 |
+| Evaluation year | Training preferences | Training loss before → after reload | Ranking changes vs parent model | Combination changes | Final program changes | Joint gains vs parent program |
 |---|---:|---:|---:|---:|---:|---:|
 | 2023 | 19 | 0.66603 → 0.63201 | 4/4 | 0/4 | 0/4 | 1/4 |
 | 2024 | 6 | 0.66339 → 0.62759 | 3/4 | 0/4 | 0/4 | 1/4 |
 | 2025 | 4 | 0.72131 → 0.66943 | 2/4 | 1/4 | 1/4 | 2/4 |
 
-各轮训练样本不同，只比较同一行内的损失变化。全量轨迹三年均超过父程序，但前两年使用父模型也得到了相同程序。2025 年全量轨迹相对父模型增加约 2.33 次按同分比例折算的命中，平均 Brier 误差增加约 0.00002346，未同时改善。7/12 组排名前两位的改动修改了同一位置，无法组合。
+Training samples differ by round. Compare losses within rows only. Full data beat the parent program all three years, but the parent model selected identical programs in the first two. In 2025 the full-data update gained about 2.33 fractional hits versus the parent model while increasing mean Brier by about 0.00002346. In 7/12 groups the top two edits targeted the same position and could not combine.
 
-## 后续组合实验
+## Follow-up combination experiment
 
-固定上述开发轨迹的程序、历史和模型，对每一轮做单步对照。新实验用第一练习期各原候选与父程序的预测差 δ，直接给可行组合打分。对照组累加两个成员的命中增量及平方误差降幅。实验组再对降幅加上交叉项 −2∑δᵢδⱼ。该项对未截断的加性预测成立，真实组合重新拟合后仍需实测。优先最大化两项排名中的较低值，再看排名总和、历史和模型偏好。两组均保留六选三、一个实测挑战者及原有双指标门槛。
+Freeze programs, histories and models for one-step comparisons. Score feasible combinations using first-period prediction differences δ between each candidate and its parent. The control sums member hit gains and squared error reductions. Add the cross term −2∑δᵢδⱼ to the experimental error reduction. This identity holds for unclipped additive predictions. Refit and test actual combinations. Maximize the weaker rank, then summed ranks, history and model preference. Both arms retain three of six candidates, one measured challenger and the original two-metric requirements.
 
-加入交叉项后，4/12 组相对简单相加改变了提案，2 组双指标胜出，10 组评分相同。与原联合策略比较，9 组相同，2 组各有得失，1 组两项都退步。该实验是在看到前一轮结果后设计的，不能作为独立验收。后续应在新的独立时间窗口测试基于组合实测结果学习的选择器，同时纳入推理与全部失败提案的成本。
+The cross term changed 4/12 proposals versus addition alone. Two groups improved both metrics and 10 tied. Against the original joint policy, 9 tied, 2 traded gains and losses and 1 regressed on both. The design followed inspection of earlier results and cannot qualify as independent acceptance. Test a selector trained on measured combinations in a fresh time window, charging inference and every failed proposal.
 
-## 复现和限制
+## Reproduction and limits
 
-在 CTOLoopRust 下运行 `bash scripts/check-pooled.sh`，使用[联合回放](UNIFIED_TRIAL.md)相同的本地依赖。脚本两次运行完整模型实验，逐字节比对两套计划、提案、权重、训练和评分记录，再从开发数据重算候选、成本、预测、损失和全部评分。随后执行组合对照。结果写入 target 下的临时目录，模型副本在运行结束后清理。摘要包含本机编译产物的指纹。
+Run `bash scripts/check-pooled.sh` from CTOLoopRust with the [joint replay](UNIFIED_TRIAL.md) dependencies. The script repeats the full model experiment, compares plans, proposals, weights, training and scores byte for byte, recomputes candidates, costs, predictions, losses and scores from development data, then runs the combination comparison. Results use a temporary directory under target. Clean up model copies afterward. Digests include local build fingerprints.
 
-* 联合模型冻结摘要为 `7e96dd4f72b2f4fbef983a600fe90869ad4e73545f54cd61e4c589aba4c44269`。
-* 组合对照冻结摘要为 `2c4e8dbc64eeafa801ded062a4d20c5ff033082cb46878de1062115a007fc54c`。
+* Joint model freeze `7e96dd4f72b2f4fbef983a600fe90869ad4e73545f54cd61e4c589aba4c44269`.
+* Combination control freeze `2c4e8dbc64eeafa801ded062a4d20c5ff033082cb46878de1062115a007fc54c`.
 
-重复运行只能检验本地复现。没有独立验收服务签名、全成本效率证明或生产模型和数据库持续运行证据。未进行真实 Shadow、Canary、晋级和回滚。
+Repetition checks local reproducibility only. Independent service signatures, full-cost efficiency evidence and sustained production model and database records remain missing. No live shadow, canary, promotion or rollback occurred.

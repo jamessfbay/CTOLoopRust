@@ -1,46 +1,46 @@
-# 保留原候选的配对挑战
+# Paired challenges that preserve original candidates
 
-## 为什么改变生成方式
+## Why change generation?
 
-复查[上一轮规则改写](RULE_GROWTH.md)的冻结记录。在 39 个同父代且候选发生变化的回合里，原混合固定复试有 30 次选出了练习胜者。其中 11 次原胜者在新提案中消失，3 次没有进入复试，另有 2 次在最终比较中被替代。首步等价变换合并计数。这些数字衡量练习阶段的选择变化，年度表现另算。
+Review the [previous rewrite experiment](RULE_GROWTH.md). In 39 same-parent rounds with changed candidates, the fixed-retest hybrid selected a practice winner 30 times. Of those winners, 11 disappeared from new proposals, 3 missed retesting and 2 lost in final comparison. Count equivalent first-step changes together. These counts describe practice selection. Annual performance is separate.
 
-## 学习和比较
+## Learning and comparison
 
-LLM-KEE 的 Rust 程序 `kee-duel` 保留原有 6 选 3 名单。每轮开始先从六个候选中找一对修改位置互不冲突的程序，合并二者的改动作为挑战者，去掉与父代或原候选等价的组合。候选位置代表生成顺序，同一位置在不同轮次可能对应不同操作。
+LLM-KEE's Rust `kee-duel` preserves the original 6-to-3 shortlist. At round start merge two of six programs with nonoverlapping edit positions into a challenger. Exclude combinations equivalent to the parent or an original. Candidate positions indicate generation order and can represent different operations across rounds.
 
-- 每个已结算的练习期内，分别按命中和误差改善比较已观测候选。每项胜记 +1，负记 −1，合计后只取符号，累加到候选位置的分数。
-- 挑战组合另按两项累计收益相对原胜者的胜负更新分数。没有合格原胜者时与父代比。未运行的组合不更新。下一轮按两个位置分数与组合分数之和选取最高者，同分按下标。固定对照始终选首个合法组合。
-- 原有复试顺序按第一期误差改善优先，命中改善次之。原胜者必须在两期合计时相对父代双指标严格改善，再按命中和误差降幅依次决胜。挑战者只有两项都严格超过原胜者才可替换。各组单独继承最终程序和反馈，Rust 回放检查名单、父代、反馈覆盖。NOX 使用坐标集合并集和排序名次另算决策，并重新拟合阶段预测。
+- In each settled practice period compare observed candidates on hit gains and error reductions. Score wins +1 and losses −1. Add only the sign of the total to the position score.
+- Update each tested pair's score separately by wins and losses on cumulative gains against the original winner or the parent when none qualifies. Untested pairs stay unchanged. Next round maximize the sum of both position scores and the pair score, breaking ties by index. Fixed control takes the first feasible pair.
+- Retest by first-period error reduction then hit gain. Original winners must strictly improve both cumulative metrics over the parent. Rank qualifiers by hits then error reduction. Require the challenger to strictly beat the original winner on both. Each group inherits independently. Rust checks lists, parents and feedback coverage. NOX recomputes decisions from coordinate unions and ranks and refits stage predictions.
 
-第一批使用固定组合、学习组合、学习组合加第二期两项均不退步、学习组合仅在原候选失败时接替四条路径。全部执行 7 选 4，其中挑战者的复试名额单独保留。第二批追加固定和学习两种按需路径，先锁定组合，只在原候选未达标后才单独拟合挑战者的两段练习。单独拟合不能享受原批次的前缀共享，额外成本全额计入。按需方案在首批评分后设计，属于探索性实验。
+Batch one compared fixed pairs, learned pairs, learned pairs with no second-period regression and learned fallback only when originals failed. All retained 4 of 7 with a dedicated retest slot. Batch two added fixed and learned on-demand paths. Lock pairs first and fit both practice periods separately only when originals fail. Charge all extra work without original prefix sharing. These exploratory paths followed first-batch scoring.
 
-## 数据与证据边界
+## Data and evidence
 
-沿用 2023 至 2025 年 Form D 的 28,519 条开发评测样本、117 周，预测 90 天内的修订申报。每周前 10% 命中数在同分边界按比例计数。低样本原组与换组分别含 12 条三轮轨迹，仅改变训练成员，年度目标相同。另有一条全量轨迹。同期比较以同一父代的原胜者为基准，跨策略比较则允许不同的继承路径。
+Reuse 28,519 Form D examples over 117 weeks in 2023–2025 for amendments within 90 days. Count fractional ties in the weekly top 10%. Original and regrouped sets each contain 12 reduced-data paths of three rounds with different training members and identical annual targets. Add one full-data path. Within rounds compare against the same parent's original winner. Across policies allow different lineages.
 
-年度标签只在整批预测摘要冻结后评分。挑战者与原胜者的年度对照单列，未入选程序的额外年度扫描不计入策略成本。主成本为每次拟合的训练行数 × 11 × 不同程序前缀数，包含配对挑战的练习成本和父子年度评估。该估计不包含进程开销、复核、真实模型费用。开发评测重复使用，同机复核不等同于独立验收。
+Withhold annual labels until all prediction digests are frozen. Report challenger versus original annual scores separately. Exclude extra audits of unselected programs from policy cost. Count training rows × 11 × distinct prefixes per fit including challenger practice and annual parent-child evaluation. Exclude process overhead, verification and actual model costs. Reused development data and same-host review cannot establish independent acceptance.
 
-## 复现
+## Reproduction
 
-在 CTOLoopRust 运行 `bash scripts/check-duel.sh`，依赖同级 LLM-KEE、NOX、PERFIT-Bench、本地开发数据、已有 Rust 依赖和 PERFIT-Bench 的 Python 环境。可依次追加前一轮 growth 输出目录和本次首批 duel 输出目录，对照冻结记录、原始候选和新增方案前后的结果。单独复核使用 `../PERFIT-Bench/.venv/bin/python -IB tests/check_duel.py 本次目录 上轮目录 首批目录`。
+Run `bash scripts/check-duel.sh` from CTOLoopRust with sibling LLM-KEE, NOX and PERFIT-Bench, local data, cached Rust dependencies and PERFIT-Bench Python. Optionally append the prior growth directory then the first duel directory to compare frozen records, original candidates and results before and after additions. Verify separately with `../PERFIT-Bench/.venv/bin/python -IB tests/check_duel.py CURRENT_DIR PREVIOUS_DIR FIRST_BATCH_DIR`.
 
-## 两批三轮结果
+## Two three-round batches
 
-年度胜出要求直接父代与子代使用相同评测样本，预期命中增加且 Brier 误差下降。下表前两列各 36 次，第三列 3 次。最后两列相对混合固定复试，低样本两组合并，审计开销另外报告。
+A win requires more expected hits and lower Brier than the direct parent on identical annual samples. The first two columns each cover 36 comparisons and the third covers 3. The last two pool reduced-data groups relative to fixed-retest hybrid. Report audit costs separately.
 
-| 策略 | 原分组胜出 | 换组胜出 | 全量胜出 | 低样本挑战次数 | 扫描增幅 |
+| Policy | Original wins | Regrouped wins | Full wins | Reduced-data challenges | Scan increase |
 |---|---:|---:|---:|---:|---:|
-| 混合固定复试 | 15 | 17 | 3 | 0 | 0 |
-| 固定组合 | 14 | 15 | 2 | 72 | 11.55% |
-| 学习组合 | 14 | 18 | 2 | 72 | 10.71% |
-| 学习组合加第二期确认 | 14 | 17 | 2 | 72 | 11.08% |
-| 每轮计算、失败时接替 | 15 | 18 | 3 | 72 | 13.07% |
-| 按需固定组合 | 16 | 18 | 3 | 19 | 6.01% |
-| 按需学习组合 | 15 | 18 | 3 | 19 | 6.20% |
+| Fixed-retest hybrid | 15 | 17 | 3 | 0 | 0 |
+| Fixed pair | 14 | 15 | 2 | 72 | 11.55% |
+| Learned pair | 14 | 18 | 2 | 72 | 10.71% |
+| Learned with second-period confirmation | 14 | 17 | 2 | 72 | 11.08% |
+| Always compute, use on failure | 15 | 18 | 3 | 72 | 13.07% |
+| On-demand fixed | 16 | 18 | 3 | 19 | 6.01% |
+| On-demand learned | 15 | 18 | 3 | 19 | 6.20% |
 
-1. **原候选得到保护。** 相同父代时逐条核对原六项的成绩、三项复试名单与胜者。第二批的初始五组记录全部复现。全量轨迹中，两种按需路径都没有触发挑战，三轮预测摘要和原流程完全一致。
-2. **瓶颈转向选择质量。** 常规学习组合在低样本中 7 次被接受，只有 1 次在年度评测中同时胜过同父代的原胜者。另有 15 次未被接受的挑战者在年度评测双指标胜出。年度标签只用于事后诊断。相对于独立演进的原流程，两组平均命中差为 +0.192 与 +0.121，Brier 降幅 ×10⁶ 为 +5.432 与 +9.709。继承路径不同使该比较与单轮配对结论有差异。
-3. **按需计算节省了部分额外开销。** 相比每轮计算、失败时接替，按需学习组合扫描量下降 6.08%，但仍比原流程多 6.20%。按需固定组合相对原流程两组平均命中仅多 0.0046 与 0.0004，Brier 降幅 ×10⁶ 为 2.325 与 16.967。按需学习组合对应为 −0.0185 与 −0.0148、1.952 与 9.835。额外年度审计扫描量为按需固定组合约 900 万、按需学习组合约 1036 万、常规学习组合约 3750 万。
-4. **保留默认策略。** 所有方案换组后均无连续三轮胜出的低样本轨迹。尚未证明学习组合优于固定组合，也未证明实际学习效率递增。下一步应在练习数据内部按时间划分提案、校准与验证期，检验筛选能否识别后续仍有收益的组合。不能用本轮年度对照直接训练筛选器。
+1. **Original candidates survived.** Check all six scores, three finalists and winner under matched parents. Batch two reproduced the initial five groups. Neither on-demand path triggered on full data. Three prediction digests matched the original.
+2. **Selection limited gains.** Of 7 accepted learned challenges on reduced data, only 1 beat its same-parent original winner on both annual metrics. Another 15 rejected challengers did so. Annual labels support retrospective diagnosis only. Against the independently evolving original, mean hit changes were +0.192 and +0.121 and Brier reductions ×10⁶ were +5.432 and +9.709. Lineages explain differences from single-round pairs.
+3. **On-demand computation reduced overhead.** Learned on-demand saved 6.08% versus always computing fallback but used 6.20% more scans than the original. Fixed on-demand gained just 0.0046 and 0.0004 mean hits with Brier reductions ×10⁶ of 2.325 and 16.967. Learned on-demand yielded −0.0185 and −0.0148 hits and reductions of 1.952 and 9.835. Additional annual audits used about 9 million scans for fixed on-demand, 10.36 million for learned on-demand and 37.50 million for regular learned pairs.
+4. **Keep the default.** No regrouped reduced-data path won three successive rounds. Neither learned superiority over fixed pairs nor rising efficiency was established. Next split practice chronologically into proposal, calibration and validation periods to test detection of lasting gains. Never train directly on these annual comparisons.
 
-独立验收仍为 0/3。未验证生产模型、数据库、真实流量和晋级回滚。第二批本地冻结摘要为 `07cda0a78e92d321e91f65774d1276c1ede55ace987fc3fceb70c3bb84381e94`，包含本地构建产物指纹。
+Independent acceptance remains 0/3. Production models, databases, traffic, promotion and rollback are unverified. Batch two freeze `07cda0a78e92d321e91f65774d1276c1ede55ace987fc3fceb70c3bb84381e94` includes local build fingerprints.
