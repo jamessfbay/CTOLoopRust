@@ -149,6 +149,9 @@ py=../PERFIT-Bench/.venv/bin/python
   `tools/hotel_growth.py` for fixed/stall and rank-based expansion.
   Ridge uses only observed feedback from earlier rounds. Each command
   starts from local booking data and needs no input directory.
+* Run `"$py" -IB tools/hotel_learning.py` for three generations of
+  inherited editor search. See the [matched offspring results and replay](docs/HOTEL_LEARNING.md)
+  and the [proposed L5 workplan](docs/L5_ROADMAP.md).
 
 Each run prints a fresh directory under `target/` and a seal. Keep the
 seal separately. To verify a run, set `run` and `seal` to its printed values
@@ -174,6 +177,10 @@ For the optional receipt checks, pass the two verification flags to
 `test_hotel_compare.py` with a controls run or to `test_hotel_growth.py`
 with a growth run. Running `tools/test_operations_ab.py -v` without the
 class names also recomputes the original A results.
+
+The separate [hotel queue guard replay](docs/HOTEL_QUEUE_GUARD.md) reads
+the sealed learning run in place. It tests an exploratory weekly queue
+projection on all 12 exposed cases and prints the results to stdout.
 
 Use `tools/test_hotel_compare.py` for current route and screen checks.
 `tests/test_route.py` and `tests/test_screen.py` still supply retired score
