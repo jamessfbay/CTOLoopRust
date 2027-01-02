@@ -70,7 +70,7 @@ impl Writes {
                 return Ok(false);
             }
             if !logged {
-                eprintln!("Codex: waiting for checkout write lease: {requested:?}");
+                eprintln!("CLI waiting for checkout write lease: {requested:?}");
                 waiting();
                 logged = true;
             }

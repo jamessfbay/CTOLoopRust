@@ -94,9 +94,13 @@ impl Bot<'_> {
         };
         let ack = match action {
             "y" => {
-                db.execute(
-                    "INSERT INTO supervisor_questions(bot,owner,question) VALUES(?,?,?)",
-                    params![self.id, owner, format!("/confirm {code}")],
+                crate::supervisor::enqueue(
+                    self.service,
+                    db,
+                    self.id,
+                    owner,
+                    &format!("/confirm {code}"),
+                    crate::config::Provider::Codex,
                 )?;
                 "已交给 Codex Main 确认，等待执行结果"
             }

@@ -60,6 +60,12 @@ impl Default for Github {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Repo {
+    pub provider: Option<Provider>,
+    pub model: String,
+    pub reasoning_effort: String,
+    pub worker_model: String,
+    pub worker_reasoning_effort: String,
+    pub max_workers: Option<usize>,
     pub repository: String,
     pub path: String,
     pub worktree_root: String,
@@ -81,6 +87,12 @@ pub struct Repo {
 impl Default for Repo {
     fn default() -> Self {
         Self {
+            provider: None,
+            model: String::new(),
+            reasoning_effort: String::new(),
+            worker_model: String::new(),
+            worker_reasoning_effort: String::new(),
+            max_workers: None,
             repository: "".into(),
             path: "".into(),
             worktree_root: "/tmp/ctoloop-worktrees".into(),
@@ -436,6 +448,86 @@ impl Default for Audit {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Codex,
+    #[serde(alias = "agy")]
+    Antigravity,
+    Grok,
+}
+
+impl Provider {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Grok => "Grok",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "codex" => Some(Self::Codex),
+            "grok" => Some(Self::Grok),
+            "antigravity" | "agy" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agent {
+    pub provider: Provider,
+    pub model: String,
+    pub reasoning_effort: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct Grok {
+    pub executable: String,
+    pub reasoning_effort: String,
+    pub model: String,
+}
+impl Default for Grok {
+    fn default() -> Self {
+        Self {
+            executable: "grok".into(),
+            reasoning_effort: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct Antigravity {
+    pub executable: String,
+    pub reasoning_effort: String,
+    pub model: String,
+}
+
+impl Default for Antigravity {
+    fn default() -> Self {
+        Self {
+            executable: "agy".into(),
+            reasoning_effort: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Config {
@@ -443,6 +535,9 @@ pub struct Config {
     pub automation: Automation,
     pub scheduler: Scheduler,
     pub codex: Codex,
+    pub agent: Agent,
+    pub antigravity: Antigravity,
+    pub grok: Grok,
     pub gstack: Gstack,
     pub security_audit: Audit,
     pub telegram: Option<Telegram>,
@@ -562,6 +657,30 @@ impl Config {
             .and_then(|s| s.get("poll_seconds"))
             .is_some();
         let mut c: Self = toml::Value::Table(raw).try_into()?;
+        for (key, executable, model) in [
+            (
+                "antigravity",
+                &mut c.antigravity.executable,
+                &c.antigravity.model,
+            ),
+            ("grok", &mut c.grok.executable, &c.grok.model),
+        ] {
+            ensure!(
+                !executable.trim().is_empty()
+                    && !executable.contains(char::is_control)
+                    && !model.contains(char::is_control)
+                    && !model.starts_with('-'),
+                "invalid {key} executable or model"
+            );
+            let path = Path::new(executable);
+            if path.is_relative() && path.components().count() > 1 {
+                *executable = root
+                    .join(path)
+                    .to_str()
+                    .context("invalid CLI path")?
+                    .to_owned();
+            }
+        }
         if !sched {
             if let Some(n) = gh.get("poll_seconds").and_then(|n| n.as_integer()) {
                 c.scheduler.poll_seconds = n.try_into()?

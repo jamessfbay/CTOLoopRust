@@ -7,10 +7,10 @@ enabled = true
 
 [supervisor]
 enabled = true
-# Private texts except /cancel, /sessions and /close go to the
-# same Codex Main Session. Grants local edits in the first checkout.
+# Authorized private text goes to the selected Main session.
+# Grants local edits in the first checkout.
 direct_master = false
-# Optional Codex App Server transport: use with direct_master, and with
+# Native session mode for Codex, Grok or Antigravity. Use with direct_master and
 # github_status when GitHub intake is enabled. See docs/SUPERVISOR.md.
 native_codex = false
 # Independent Issue Main slots (1-32); private chat has its own slot.
@@ -49,6 +49,22 @@ issue_poll_seconds = 10
 allowed_user_ids = []
 allow_issue_writes = true
 
+# Optional in native mode. Each repository can override this default.
+# [agent]
+# provider = "codex"  # or "antigravity" or "grok"
+# model = "gpt-6.3-astra"  # Main only, for the configured provider.
+# reasoning_effort = "high"
+
+# [antigravity]
+# executable = "agy"  # Use the absolute path if needed by the service.
+# model = "your-agy-model-id"
+# reasoning_effort = "medium"
+
+# [grok]
+# executable = "grok"  # Unified CLI 2.x, signed in as the service user
+# model = "your-grok-model-id"
+# reasoning_effort = "high"
+
 [codex]
 executable = "codex"
 # Optional, for an account with model access and a CLI supporting --effort:
@@ -59,6 +75,12 @@ timeout_seconds = 1800
 
 [[repositories]]
 repository = "jamessfbay/CTOLoopRust"
+# provider = "codex"  # Omit to inherit the active Main provider.
+# model = "gpt-6.3-astra"  # Project coordinator only.
+# reasoning_effort = "high"
+# worker_model = "available-codex-model-id"  # Native Codex Workers only.
+# worker_reasoning_effort = "medium"
+# max_workers = 3  # At most supervisor.max_workers_per_project.
 path = "../CTOLoopRust"
 worktree_root = "work/CTOLoopRust"
 frozen_paths = ["tests", "scripts/acceptance.sh"]

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Offline Grok Build 2.x stream-json contract."""
+from pathlib import Path
+import os
+import sys
+import uuid
+import json
+
+args = sys.argv[1:]
+root = Path.home()
+if args == ["--version"]:
+    print("grok 2.0.31 [unified]" if not (root / "legacy").exists() else "grok 1.0.122")
+    sys.exit(0)
+if args == ["--help"]:
+    print("--single --session-id --resume --cwd --sandbox --permission-mode --verbatim --no-memory --disable-web-search --deny --allow --output-format stream-json")
+    sys.exit(0)
+
+
+def option(key):
+    return args[args.index(key) + 1] if key in args else None
+
+
+assert args[-1] == "-p" and option("--output-format") == "stream-json"
+assert option("--permission-mode") == "dontAsk"
+assert not any(k in os.environ for k in ("GITHUB_TOKEN","CTOLOOP_CONTROL_GITHUB_TOKEN","CTOLOOP_TELEGRAM_BOT_TOKEN","XAI_API_KEY","FIX"))
+assert not any(a in args for a in ("--always-approve","--continue","--yolo","cloud"))
+assert all(a in args for a in ("--verbatim","--no-memory","--disable-web-search"))
+if not (root / "routing-test").exists():
+    assert option("--model") == "fixture-grok"
+cwd = Path.cwd()
+assert Path(option("--cwd")) == cwd
+prompt = sys.stdin.read()
+assert "private-input" not in " ".join(args)
+prior = option("--resume")
+session = prior or option("--session-id")
+assert bool(prior) != bool(option("--session-id"))
+assert uuid.UUID(session).version == 4
+role = "project" if "You coordinate " in prompt else "plan" if "persistent Main planner" in prompt else "summary"
+if (root / "routing-test").exists():
+    with (root / "grok-routing").open("a") as log:
+        print(role, option("--model"), option("--effort"), file=log)
+    if role == "project":
+        assert "at most 3 concurrent native subagents" in prompt
+with (root / "grok-calls").open("a") as log:
+    print(role, "resume" if prior else "new", session, cwd.name, file=log)
+
+
+def emit(kind, **kwargs):
+    print(json.dumps(dict(type=kind, session_id=session, **kwargs)), flush=True)
+
+
+emit("system", subtype="init")
+emit("thinking", text="private thinking")
+emit("assistant", message={"content":"transient, not a result"})
+if role == "project":
+    assert not prior and "Grok native subagents" in prompt
+    assert option("--sandbox") == "strict"
+    (root / f"project-start-{cwd.name}").touch()
+    for _ in range(2):
+        call = str(uuid.uuid4())
+        child = str(uuid.uuid4())
+        for state in ("started","completed","completed"):
+            emit("tool_call", subtype=state, call_id=call, tool_call={"taskToolCall":{"sessionId":child}})
+    answer = cwd.name + " collected 1/2"
+else:
+    assert option("--sandbox") == "read-only"
+    assert all(["--deny", tool] in [args[i:i+2] for i in range(len(args))] for tool in ("Bash","MCPTool","Edit"))
+    if role == "plan":
+        repos = ("repo","second") if "both projects" in prompt else ("repo",) if "one project" in prompt else ()
+        answer = json.dumps({"answer":"grok answered","projects":[{"repository":"org/"+r, "objective":"Update "+r} for r in repos]})
+    else:
+        assert prior and "repo collected 1/2" in prompt
+        if "org/second" in prompt:
+            assert "second collected 1/2" in prompt
+        answer = "grok merged"
+if "wrong-thread" in prompt:
+    session = str(uuid.uuid4())
+if "missing-result" not in prompt:
+    emit("result", subtype="success", is_error="failed-turn" in prompt, result=answer)

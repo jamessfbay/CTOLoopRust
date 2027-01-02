@@ -1,8 +1,86 @@
 # Private issue supervisor
 
+## Choosing the CLI
+
+Native mode supports Codex App Server, [Google Antigravity CLI](https://antigravity.google/docs/cli/headless/) and [Grok Build unified CLI](https://docs.grok.com/build/whats-new). Both `direct_master` and `native_codex` must be true under `[supervisor]`. The existing `native_codex` key selects the native session architecture. Codex remains the default. This setting applies to private Telegram and GitHub Issue supervision only. PR delivery, RSI and legacy execution keep their existing backends.
+
+Install the [Google CLI](https://antigravity.google/docs/getting-started/?tab=cli) and run `agy login` as the service account. Use a trusted profile and trusted project directories. A background service may need an absolute path to `agy`. The adapter requires the streaming, schema, sandbox and `--no-server` flags available in CLI 1.6.7. The supervisor checks the configured CLI flags on startup. The first Antigravity task checks authentication. An Antigravity-only installation needs no Codex login unless you choose Codex for a task.
+
+For Grok, install the unified CLI using the [official instructions](https://docs.grok.com/build/whats-new). Run `grok --version` (expect 2.x) and `grok login` under the service account. The adapter uses the local login and does not pass API keys from the supervisor environment. Use an absolute executable path when the service has a different PATH. The supervisor checks the CLI version and flags. Only a live turn verifies authentication.
+
+For a mixed installation, add these top-level sections to the runtime TOML. Add the repository override to an existing entry before its validation tables.
+
+```toml
+[agent]
+provider = "codex"
+
+[antigravity]
+executable = "agy"
+# model = "an ID from agy models"
+
+[grok]
+executable = "grok"
+# model = "an ID from grok models"
+
+[[repositories]]
+repository = "owner/project"
+provider = "antigravity"
+# Keep the existing path, worktree_root and validation configuration.
+```
+
+Set `agent.provider` to `"codex"`, `"antigravity"` or `"grok"` to select the default for both Main entry points. Each project inherits the current Main provider unless its repository has an explicit override. That override also applies to one-off requests. A mixed task shares the assigned objective with the project provider and its handoff with the Main provider. Use only providers approved to process this data.
+
+### Mixed scheduling
+
+The service creates a Main session and one fresh CLI session per delegated project. Each project creates and collects its own native Workers. Use the full repository name or a unique short name. These private commands are available in native mode.
+
+| Telegram command | Effect |
+| --- | --- |
+| `/cli status` | Show the chat selection, Issue default and repository overrides. |
+| `/cli grok`, `/cli antigravity` or `/cli codex` | Save a preference for this private chat across restarts. |
+| `/cli main grok` or `/cli default` | Set or clear the Main provider preference. |
+| `/cli project owner/project codex` | Pin this project to Codex, including on one-off requests. |
+| `/model main <id>` and `/effort main high` | Choose Main settings for its current provider. |
+| `/model project owner/project <id>` and `/effort project owner/project medium` | Choose coordinator settings for the current project provider. |
+| `/model worker owner/project <id>` and `/effort worker owner/project low` | Set defaults for native Codex Workers. |
+| `/workers owner/project 3` | Request up to three concurrent Workers, within the repository and service limits. |
+| `/models` | List configured and active model IDs and accepted effort settings. Account availability is checked by the CLI during a turn. |
+| `/grok review the parser`, `/agy review the parser` or `/codex review the parser` | Choose Main for one message. |
+| `/sessions` and `/close main` | Inspect active work or stop the private turn. |
+
+Use `default` as the final argument to clear an individual setting. Switching providers preserves the previous provider's model and effort choices. A one-off Main choice also affects projects without a provider override. Private selections take precedence over TOML for new Telegram tasks. The queued task keeps its resolved settings across restarts. A reduced concurrency ceiling still applies. GitHub Issues always use TOML. Progress and `/sessions` display requested settings alongside observed session counts.
+
+Set provider defaults in `[codex]`, `[antigravity]` or `[grok]` with `model` and `reasoning_effort`. The same keys under `[agent]` affect only Main. Under `[[repositories]]`, they affect only the project coordinator. These overrides apply to the configured provider for that scope. Without an explicit project provider, its configured model settings apply to the provider in `[agent]`. Use IDs supported by the signed-in account.
+
+```toml
+# Add these fields to an existing [[repositories]] entry for a Codex project.
+provider = "codex"
+model = "gpt-6.3-astra"
+reasoning_effort = "high"
+# worker_model = "another-available-model-id"
+worker_reasoning_effort = "medium"
+max_workers = 3
+```
+
+Codex receives [native agent defaults](https://developers.openai.com/codex/config-reference/) and a concurrency limit. An explicit model or effort selected at spawn can override a default. The Grok and Antigravity adapters leave Worker model selection to their CLI and send the concurrency target in the project instructions. Unsupported Worker settings are rejected. A limit never guarantees a minimum number of active Workers.
+
+Only the authorized owner can change the private selection. It is captured on enqueue. Each provider has a separate saved Main conversation per chat and per Issue. Switching back resumes the stored ID. Existing chat rows migrate to Codex when the supervisor initializes SQLite. Stop both processes before upgrading to avoid mixing queue formats. For a Codex-only setup, set the default back to Codex, remove project overrides and use `/cli default`. No failure automatically resends work to a different provider.
+
+Antigravity Main produces a structured plan or a direct answer. CTOLoop validates the repository names, limits and Issue authority, starts one fresh CLI per selected project in parallel, then resumes Main by conversation ID to summarize the handoffs. Each Antigravity project must report a native subagent via `subagent_info`. The worker count is a prompt limit for Antigravity. Telegram counts distinct reported child IDs and estimates activity from the streamed steps until the session ends. The shared deadline uses `codex.timeout_seconds`. A failed project can leave partial edits. Inspect the checkout before retrying.
+
+Antigravity receives text through stdin and uses an isolated CLI process with `--no-server`. Main and read-only projects deny file writes and shell commands. Writable projects hold the same checkout lease as Codex projects and request the [terminal sandbox](https://antigravity.google/docs/cli/reference/). Session settings deny MCP and URL tools. Actual sandbox capabilities depend on the installed CLI and OS. Headless mode can deny a tool and still return an answer. Verify the reported checks. Telegram attachments, interactive approval prompts, explicit `master_bindings` and the operator release tool remain Codex features.
+
+### Grok Build sessions
+
+Grok Main returns a JSON plan or a direct answer. The supervisor validates the plan and dispatches project sessions through the same checkout leases and Issue authorization checks. Main resumes by explicit UUID to synthesize the handoffs. The adapter uses the [headless CLI](https://docs.grok.com/build/cli/headless-scripting) with stdin and the 2.x `stream-json` envelope. It accepts a successful terminal result matching the session ID. It does not forward thinking or intermediate text to Telegram.
+
+Project sessions request [native subagents](https://docs.grok.com/build/features/subagents) up to the configured worker count. This is an instruction to Grok. Only child UUIDs reported in tool metadata count toward progress. Without these IDs, Telegram shows `暂未收到线程 ID` and the totals cover observed agents only. A successful handoff does not prove that Grok launched any subagents. Live event fields still need verification with a signed-in account.
+
+Grok uses `dontAsk` with explicit read rules and disallows MCP and web search. Main and read-only projects use the `read-only` profile and deny edits and shell commands. Writable projects use `strict` and allow edits. A command requiring approval may be denied. On macOS, neither [sandbox profile](https://docs.grok.com/build/features/sandbox) enforces child network isolation at the OS level. Use trusted checkouts and a separate service account. Cloud send, Remote Control and dynamic workflows are outside this integration.
+
 ## Native Codex transport
 
-For one trusted operator, configure these keys under the existing `[supervisor]` section, then restart both services:
+For one trusted operator using Codex, configure the existing `[supervisor]` section and restart both services.
 
 ```toml
 direct_master = true
@@ -56,7 +134,7 @@ private GitHub assignments -> supervise process (one local lock)
 
 ## Setup
 
-1. Use a trusted, dedicated OS account with Git, Bash, curl, GitHub CLI, and a signed-in local Codex CLI. The CLI must support JSONL exec, explicit resume, ignoring user config and ignoring rules. Use the full executable path if the copy on PATH is older. Keep the same Codex home across restarts.
+1. Use a trusted, dedicated OS account with Git, Bash, curl, GitHub CLI, and a signed-in CLI for each provider in use. Legacy Codex must support JSONL exec, explicit resume, ignoring user config and ignoring rules. Use the full executable path if the copy on PATH is older. Keep the same Codex home across restarts.
 2. From the CTOLoopRust source checkout:
 
    ```bash
@@ -65,11 +143,11 @@ private GitHub assignments -> supervise process (one local lock)
    ```
 
    The launcher creates `../CTOLoopRuntime/config.toml` from [the example](../examples/supervisor.toml) without replacing an existing file. Set `CTOLOOP_SUPERVISOR_HOME` to an absolute path to use another directory. The launcher changes into that directory first. Repository paths resolve against the **working directory**, state against the **configuration directory**.
-3. Set `telegram.allowed_user_ids` to the trusted numeric Telegram user IDs. The empty example fails closed. Set `codex.executable`. Configure only trusted repositories, each with a unique worktree root outside all checkouts and at least one local acceptance command. The first checkout is the read-only master working directory. Do not reorder it while missions are active. Use frozen validator paths. Preinstall dependencies for offline validation.
+3. Set `telegram.allowed_user_ids` to the trusted numeric Telegram user IDs. The empty example fails closed. Set the executable for each selected provider. Configure only trusted repositories, each with a unique worktree root outside all checkouts and at least one local acceptance command. The first checkout is the read-only master working directory. Do not reorder it while missions are active. Use frozen validator paths. Preinstall dependencies for offline validation.
 4. Set the value of `CTOLOOP_TELEGRAM_BOT_TOKEN` in the runtime directory's `.env` (mode 600). Run `init` again to add a missing file without replacing existing settings. Only the launcher's `telegram` mode reads this key, as literal text, unless it is already set in the environment. Restart that process after editing. Direct binary invocation still requires an exported token. Use one long poller per bot, without a webhook.
 
    Provide the worker with `CTOLOOP_CONTROL_GITHUB_TOKEN` (prefer a token limited to read metadata and read/write Issues on PERFIT-DEV) or an authenticated `gh` account. Use a stable GitHub identity for receipt recovery. Never put tokens in chat, TOML, or source files.
-5. Run `bash scripts/supervisor.sh check`. This checks the CLI login and flags, checkout presence, and private repository visibility and Issues setting. It does not spend a model turn or test Telegram delivery or GitHub write permissions. The worker checks login on startup. If signed out, start in a trusted local terminal to see the device verification URL and code. A detached service fails closed: use the configured executable with `login --device-auth` locally and restart. Do not send login codes through Telegram, GitHub or logs.
+5. Run `bash scripts/supervisor.sh check`. This checks Codex login when configured, CLI flags, checkout presence, and private repository visibility and Issues setting. It does not spend a model turn or test Telegram delivery or GitHub write permissions. For Codex, the worker checks login on startup. If signed out, start in a trusted local terminal to see the device verification URL and code. A detached service fails closed: use the configured executable with `login --device-auth` locally and restart. Do not send login codes through Telegram, GitHub or logs.
 6. Run each in its own terminal or under a process manager:
 
    ```bash
@@ -86,13 +164,13 @@ private GitHub assignments -> supervise process (one local lock)
 
 Send text directly in a private chat. Only private messages from allowlisted users are accepted. By default, chat is read-only and uses a bounded local Git snapshot. To grant one trusted operator local CLI access, set `direct_master = true` under `[supervisor]` and restart both processes.
 
-With `direct_master = true`, the poller handles `/sessions`, `/close` and `/cancel` locally, even while Codex is busy. Other authorized private text (including /start, /id, /help, /issue, /push and confirmations) goes to one CLI turn after secret redaction. The first configured checkout is the working directory. The CLI resumes the same private thread by UUID across restarts, separate from GitHub planners and any unrelated terminal sessions.
+With `direct_master = true`, the poller handles `/sessions`, `/close` and `/cancel` locally, even while a CLI is busy. Native mode also handles the CLI selection commands above. Other authorized private text (including /start, /id, /help, /issue, /push and confirmations) goes to one CLI turn after secret redaction. The first configured checkout is the working directory. The CLI resumes the same private thread by UUID across restarts, separate from GitHub planners and any unrelated terminal sessions.
 
 ### Running sessions
 
 After a valid Allow or Decline click, Telegram removes only the corresponding Codex permission prompt. The button acknowledgement and execution result are independent of deletion; transient deletion failures are retried without replaying the authorization.
 
-- Native Telegram Main and working Issues show the turn's total agents and the subset that are native sub-agents. Each CLI session lists its own sub-agents (Main advisors or project workers). `已启动` counts distinct child thread IDs observed this turn. `执行中` counts those still active according to the latest Codex events. A follow-up can reactivate an existing child without increasing the started count. A project exit clears its active count. A zero means no matching events have been observed. The bot abbreviates thread IDs and refreshes the same message.
+- Native Telegram Main and working Issues show the turn's total agents and the subset that are native sub-agents. Each CLI session lists its own sub-agents (Main advisors or project workers). `已启动` counts distinct child thread IDs observed this turn. `执行中` counts those still active according to the latest Codex events. A follow-up can reactivate an existing child without increasing the started count. A project exit clears its active count. Zero starts means no matching events have been observed. The bot abbreviates thread IDs and refreshes the same message.
 - `/sessions` lists this operator's active Telegram and Issue Main turns, elapsed time, progress, thread suffix if known and the number of queued Issues. For native turns with progress tracking it shows the same per-session counts and thread IDs. Only Main turns are independently selectable with `/close`.
 - `/close` shows a five-minute menu. Each button stops one specific run. `/close S12` uses the same run handle; `/close main` and `/close #4` target the current private or Issue turn respectively. A completed run handle is never reassigned.
 - Stopping interrupts the current Codex process, not the supervisor. It does not erase history, close GitHub Issues, discard queued chat messages or undo edits. A subsequent message resumes the private conversation. Wait for the final stop notice; active publications cannot be stopped from the menu.

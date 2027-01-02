@@ -16,7 +16,7 @@ const TOOL: &str = "run_projects";
 fn tool_definition() -> Value {
     json!({
         "name":TOOL,
-        "description":"Open one Codex CLI session per configured repository. Submit independent projects together for parallel execution. Each project session owns its native sub-agents and returns a single handoff.",
+        "description":"Open one configured CLI session per repository. Submit independent projects together for parallel execution. Each project session owns its native sub-agents and returns a single handoff.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["projects"],"properties":{
             "projects":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,"required":["repository","objective"],

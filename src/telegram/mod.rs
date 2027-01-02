@@ -272,7 +272,35 @@ impl Bot<'_> {
                     upload,
                 )?;
             } else if plain && !self.cancel_command(&tx, &update["message"])? {
-                crate::supervisor::ingest(self.service, &tx, self.id, &update["message"])?;
+                let mut message = &update["message"];
+                let mut addressed;
+                let (cmd, args) = commands::split_word(string(&message["text"]).trim());
+                let mut for_us = true;
+                if let Some((name, target)) = cmd.split_once('@') {
+                    if self.service.cfg.supervisor.native_codex
+                        && matches!(
+                            name,
+                            "/cli"
+                                | "/model"
+                                | "/models"
+                                | "/effort"
+                                | "/workers"
+                                | "/grok"
+                                | "/agy"
+                                | "/antigravity"
+                                | "/codex"
+                                | "/confirm"
+                        )
+                    {
+                        for_us = target.eq_ignore_ascii_case(&self.username);
+                        addressed = message.clone();
+                        addressed["text"] = json!(format!("{name} {args}"));
+                        message = &addressed;
+                    }
+                }
+                if for_us {
+                    crate::supervisor::ingest(self.service, &tx, self.id, message)?;
+                }
             }
             tx.execute(
                 "INSERT INTO telegram_input(bot_id, next_offset, received_at)

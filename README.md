@@ -214,9 +214,25 @@ ctoloop watch
 
 For background operation, use `./start.sh` and `./stop.sh` or adapt the supplied systemd unit. Use one supervisor per installation. SIGTERM stops polling and lets active work finish. The scripts accept `CTOLOOP_BIN`, `CTOLOOP_CONFIG`, `CTOLOOP_LOG_FILE`, `CTOLOOP_PID_FILE`, `CTOLOOP_START_TIMEOUT` and `CTOLOOP_STOP_TIMEOUT`. If no PID file exists, `stop.sh` checks the systemd unit named by `CTOLOOP_SYSTEMD_UNIT`, which defaults to `ctoloop-rust.service`. [Systemd unit](systemd/ctoloop-rust.service)
 
-## Run local Codex rounds from Telegram
+## Choose Codex, Google Antigravity or Grok Build from Telegram
 
-[Private issue supervisor](docs/SUPERVISOR.md): send plain Chinese or English messages, track each round in the private `jamessfbay/PERFIT-DEV` repository, and resume the exact local Codex master and project threads. Changes stay in detached worktrees. This opt-in mode replaces the slash-command interface for its bot; give it a dedicated runtime.
+The [private supervisor](docs/SUPERVISOR.md#choosing-the-cli) can run Telegram and authorized private GitHub Issue tasks with Codex, Google Antigravity or Grok Build CLI 2.x. In native mode, use `/cli status`, select a persistent chat default with `/cli grok`, `/cli antigravity` or `/cli codex`, or prefix a single task with `/grok`, `/agy` or `/codex`. Each provider retains its own conversation. Project sessions can use a different provider from Main. Codex remains the default.
+
+Use the [mixed scheduling controls](docs/SUPERVISOR.md#mixed-scheduling) to configure Main, a project and its native Workers independently. For example, after installing and signing in to both CLIs, send each line separately.
+
+```text
+/cli main grok
+/effort main high
+/cli project CTOLoopRust codex
+/model project CTOLoopRust gpt-6.3-astra
+/effort worker CTOLoopRust medium
+/workers CTOLoopRust 3
+/cli status
+```
+
+Use `/models` to see configured model names. Worker CLI selection follows the project. Codex supports separate Worker defaults through `/model worker <project> <id>` and `/effort worker <project> <level>`. Telegram settings apply to new private tasks. GitHub Issues keep the TOML defaults.
+
+Use a dedicated runtime. Native projects work in configured checkouts. The legacy supervisor uses detached worktrees.
 
 ## Manage Issues from Telegram
 

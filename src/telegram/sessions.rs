@@ -23,7 +23,7 @@ fn label(issue: i64) -> String {
 fn running(db: &Connection, bot: i64, owner: i64) -> Result<Vec<Active>> {
     let mut query = db.prepare(
         "SELECT s.id,s.issue,max(0,unixepoch()-s.started),
-        COALESCE(p.stage,'启动 Codex'),
+        COALESCE(p.stage,'启动 CLI'),
         s.thread,s.stopping OR (s.issue!=0 AND NOT EXISTS(
             SELECT 1 FROM missions m JOIN mission_turns t ON t.mission=m.id
             WHERE t.id=s.turn AND m.attempt=t.attempt AND m.state='running')),p.id
@@ -144,7 +144,7 @@ impl Bot<'_> {
             } else {
                 db.execute("DELETE FROM supervisor_release_context", [])?;
                 db.execute("UPDATE supervisor_live_sessions SET stopping=1 WHERE id=? AND owner=? AND bot=? AND issue=0",params![s.id,owner,self.id])?;
-                format!("已请求停止 Telegram Main S{}，等待 Codex 退出。", s.id)
+                format!("已请求停止 Telegram Main S{}，等待 CLI 退出。", s.id)
             }
         } else {
             crate::supervisor::stop_issue(db, self.id, owner, s.issue)?

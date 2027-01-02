@@ -3,10 +3,41 @@ use super::*;
 use rusqlite::Connection;
 use std::process::Command;
 
-pub(super) fn enqueue(db: &Connection, bot: i64, owner: i64, text: &str) -> Result<()> {
+pub(super) fn selected(s: &Service, db: &Connection, bot: i64, owner: i64) -> Result<Provider> {
+    if !s.cfg.supervisor.native_codex {
+        return Ok(Provider::Codex);
+    }
+    let key: Option<String> = db
+        .query_row(
+            "SELECT provider FROM supervisor_cli_preferences WHERE bot=? AND owner=?",
+            params![bot, owner],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match key {
+        Some(k) => Provider::parse(&k).context("invalid Telegram provider"),
+        None => Ok(s.cfg.agent.provider),
+    }
+}
+
+pub(crate) fn enqueue(
+    s: &Service,
+    db: &Connection,
+    bot: i64,
+    owner: i64,
+    text: &str,
+    provider: Provider,
+) -> Result<()> {
+    let routing = if s.cfg.supervisor.native_codex {
+        Some(serde_json::to_string(&routing::Plan::telegram(
+            &s.cfg, db, bot, owner, provider,
+        )?)?)
+    } else {
+        None
+    };
     db.execute(
-        "INSERT INTO supervisor_questions(bot,owner,question) VALUES(?,?,?)",
-        params![bot, owner, control::redact(text)],
+        "INSERT INTO supervisor_questions(bot,owner,question,provider,routing) VALUES(?,?,?,?,?)",
+        params![bot, owner, control::redact(text), provider.key(), routing],
     )?;
     Ok(())
 }
@@ -50,6 +81,8 @@ struct Question {
     bot: i64,
     owner: i64,
     text: String,
+    provider: String,
+    routing: Option<String>,
     image: Option<std::path::PathBuf>,
 }
 
@@ -69,7 +102,7 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
     let mut db = s.db.conn()?;
     let Some(q) = db
         .query_row(
-            "SELECT id,bot,owner,question,path FROM supervisor_questions
+            "SELECT id,bot,owner,question,path,provider,routing FROM supervisor_questions
              LEFT JOIN supervisor_images ON question_id=id ORDER BY id LIMIT 1",
             [],
             |r| {
@@ -78,6 +111,8 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
                     bot: r.get(1)?,
                     owner: r.get(2)?,
                     text: r.get(3)?,
+                    provider: r.get(5)?,
+                    routing: r.get(6)?,
                     image: r.get::<_, Option<String>>(4)?.map(Into::into),
                 })
             },
@@ -90,10 +125,16 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
         db.execute("DELETE FROM supervisor_questions WHERE id=?", [q.id])?;
         return Ok(true);
     }
+    let provider = Provider::parse(&q.provider).context("invalid queued provider")?;
+    let routing = q
+        .routing
+        .as_deref()
+        .map(serde_json::from_str::<routing::Plan>)
+        .transpose()?;
     let prior = db
         .query_row(
-            "SELECT thread FROM supervisor_chats WHERE bot=? AND owner=?",
-            params![q.bot, q.owner],
+            "SELECT thread FROM supervisor_chats WHERE bot=? AND owner=? AND provider=?",
+            params![q.bot, q.owner, provider.key()],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
@@ -118,15 +159,20 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
             params![q.bot, q.owner],
         )?;
         tx.execute(
-            "INSERT INTO supervisor_progress(bot,owner) VALUES(?,?)",
-            params![q.bot, q.owner],
+            "INSERT INTO supervisor_progress(bot,owner,provider,stage) VALUES(?,?,?,?)",
+            params![
+                q.bot,
+                q.owner,
+                provider.key(),
+                format!("启动 {}", provider.label())
+            ],
         )?;
         progress_id = Some(tx.last_insert_rowid());
         tx.execute(
             "INSERT INTO supervisor_live_sessions(bot,owner,issue,progress) VALUES(?,?,0,?)",
             params![q.bot, q.owner, progress_id],
         )?;
-        if s.cfg.supervisor.publish.enabled {
+        if s.cfg.supervisor.publish.enabled && provider == Provider::Codex {
             release = Some(publish::Tool::bind(&tx, &s.config_path, &q.text)?);
         }
         tx.execute("DELETE FROM supervisor_questions WHERE id=?", [q.id])?;
@@ -178,24 +224,30 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
         *prev = Some((std::time::Instant::now(), stopped));
         stopped
     };
-    let answer = codex::turn(
-        s,
-        repo,
-        std::path::Path::new(&repo.path),
-        prior.as_deref(),
-        &prompt,
-        mode,
-        timeout,
-        &cancelled,
-        progress_id.map(|id| codex::DirectTurn {
-            bot: q.bot,
-            owner: q.owner,
-            release: release.as_ref(),
-            progress: progress::Observer::new(&db, id),
-            image: q.image.as_deref(),
-        }),
-        None,
-    );
+    let answer = if provider != Provider::Codex && !s.cfg.supervisor.native_codex {
+        Err(anyhow::anyhow!("selected CLI requires native mode"))
+    } else {
+        codex::turn(
+            s,
+            repo,
+            std::path::Path::new(&repo.path),
+            prior.as_deref(),
+            &prompt,
+            mode,
+            timeout,
+            &cancelled,
+            progress_id.map(|id| codex::DirectTurn {
+                provider,
+                routing,
+                bot: q.bot,
+                owner: q.owner,
+                release: release.as_ref(),
+                progress: progress::Observer::new(&db, id),
+                image: q.image.as_deref(),
+            }),
+            None,
+        )
+    };
     if STOP.load(Ordering::Relaxed) {
         return Ok(false);
     }
@@ -221,29 +273,39 @@ pub(super) fn answer_one(s: &Service) -> Result<bool> {
     };
     let reply = if stopped {
         // A first turn can be interrupted before the normal thread binding.
-        tx.execute("INSERT OR IGNORE INTO supervisor_chats(bot,owner,thread)
-            SELECT bot,owner,thread FROM supervisor_live_sessions WHERE progress=? AND thread IS NOT NULL
+        tx.execute("INSERT OR IGNORE INTO supervisor_chats(bot,owner,thread,provider)
+            SELECT bot,owner,thread,? FROM supervisor_live_sessions WHERE progress=? AND thread IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM mission_sessions m WHERE m.thread=supervisor_live_sessions.thread)",
-            [progress_id])?;
+            params![provider.key(),progress_id])?;
         "Telegram Main 本轮已停止。已保留会话和现有改动，未回滚。".to_owned()
     } else {
         match answer {
             Ok(turn) => {
                 if prior.is_none() {
                     tx.execute(
-                        "INSERT INTO supervisor_chats(bot,owner,thread) VALUES(?,?,?)",
-                        params![q.bot, q.owner, turn.session],
+                        "INSERT INTO supervisor_chats(bot,owner,thread,provider) VALUES(?,?,?,?)",
+                        params![q.bot, q.owner, turn.session, provider.key()],
                     )?;
                 }
                 control::redact(&turn.text)
             }
             Err(err) => {
                 eprintln!(
-                    "Codex conversation failed: {}",
+                    "{} conversation failed: {}",
+                    provider.label(),
                     control::redact(&err.to_string())
                 );
                 if err.to_string().contains("timed out") {
-                    "Codex 会话超时，未自动重试。请先检查已执行的操作。".into()
+                    format!(
+                        "{} 会话超时，未自动重试。请先检查已执行的操作。",
+                        provider.label()
+                    )
+                } else if provider == Provider::Grok {
+                    "Grok 未返回有效答复。请检查 Grok Build 2.x、grok login 和 supervise.log。未切换后端或重试。".into()
+                } else if provider == Provider::Antigravity && err.to_string().contains("login") {
+                    "Antigravity 未能初始化。请用运行服务的账号执行 agy login 并检查配置，未自动重试。".into()
+                } else if provider == Provider::Antigravity {
+                    "Antigravity 未返回有效答复。请检查 agy 安装、登录、权限和 supervise.log，未切换后端或重试。".into()
                 } else {
                     "Codex 未返回有效答复。请检查本地 supervise.log；未切换会话或自动重试。".into()
                 }

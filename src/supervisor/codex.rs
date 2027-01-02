@@ -23,6 +23,8 @@ pub struct Turn {
 }
 
 pub(super) struct DirectTurn<'a> {
+    pub provider: crate::config::Provider,
+    pub routing: Option<super::routing::Plan>,
     pub bot: i64,
     pub owner: i64,
     pub release: Option<&'a super::publish::Tool>,

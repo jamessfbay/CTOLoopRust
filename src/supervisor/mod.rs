@@ -13,11 +13,12 @@ pub(crate) mod permission;
 mod progress;
 mod publish;
 mod round;
+pub(crate) mod routing;
 mod workspace;
 mod writes;
 
 use crate::{
-    config::Config,
+    config::{Config, Provider},
     db::now,
     process::clip,
     service::{Service, STOP},
@@ -28,6 +29,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
+pub(crate) use chat::enqueue;
 pub(crate) use control::status::stop_issue;
 pub use delegation::serve as serve_delegation_tool;
 pub use messages::ingest;
@@ -135,6 +137,15 @@ impl Settings {
                 && cfg.repositories.iter().all(|r| !r.validation.is_empty()),
             "supervised projects require validation commands"
         );
+        ensure!(
+            self.native_codex || !(uses(cfg, Provider::Antigravity) || uses(cfg, Provider::Grok)),
+            "Antigravity and Grok require supervisor.native_codex and direct_master"
+        );
+        ensure!(
+            cfg.agent.provider == Provider::Codex || self.master_bindings.is_empty(),
+            "master_bindings are Codex-only"
+        );
+        routing::validate(cfg)?;
         self.publish.validate(cfg)?;
         let mut unique = std::collections::HashSet::new();
         for (number, id) in &self.master_bindings {
@@ -176,7 +187,21 @@ pub fn init(s: &Service) -> Result<()> {
     ensure!(s.cfg.supervisor.enabled, "enable [supervisor] first");
     let mut db = s.db.conn()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Older preference tables only allowed Codex and Antigravity.
+    let upgrade_preferences:bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='supervisor_cli_preferences' AND instr(sql,?1)=0)",
+        ["'grok'"], |row|row.get(0))?;
+    if upgrade_preferences {
+        tx.execute_batch("ALTER TABLE supervisor_cli_preferences RENAME TO old_cli_preferences;")?;
+    }
     tx.execute_batch(include_str!("schema.sql"))?;
+    if upgrade_preferences {
+        tx.execute_batch(
+            "INSERT INTO supervisor_cli_preferences(bot,owner,provider)
+            SELECT bot,owner,provider FROM old_cli_preferences;
+            DROP TABLE old_cli_preferences;",
+        )?;
+    }
     let has_roles: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('supervisor_started_agents') WHERE name='role')",
         [],
@@ -194,13 +219,51 @@ pub fn init(s: &Service) -> Result<()> {
             "ALTER TABLE supervisor_started_agents ADD COLUMN active INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    if !tx.column_exists(None, "supervisor_chats", "provider")? {
+        tx.execute_batch("ALTER TABLE supervisor_chats RENAME TO old_supervisor_chats;
+            CREATE TABLE supervisor_chats (
+                bot INTEGER NOT NULL,owner INTEGER NOT NULL,
+                provider TEXT NOT NULL DEFAULT 'codex',thread TEXT NOT NULL COLLATE NOCASE,
+                UNIQUE(provider,thread),PRIMARY KEY(bot,owner,provider));
+            INSERT INTO supervisor_chats(bot,owner,thread) SELECT bot,owner,thread FROM old_supervisor_chats;
+            DROP TABLE old_supervisor_chats;")?;
+    }
+    for table in [
+        "supervisor_questions",
+        "supervisor_progress",
+        "supervisor_started_agents",
+    ] {
+        if !tx.column_exists(None, table, "provider")? {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex';"
+            ))?;
+        }
+    }
+    for table in ["supervisor_questions", "supervisor_progress"] {
+        if !tx.column_exists(None, table, "routing")? {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN routing TEXT;"))?;
+        }
+    }
     tx.commit()?;
     Ok(())
 }
 
+fn uses(cfg: &Config, provider: Provider) -> bool {
+    cfg.agent.provider == provider
+        || cfg
+            .repositories
+            .iter()
+            .any(|r| r.provider == Some(provider))
+}
+
 pub fn check(s: &Service) -> Result<()> {
     init(s)?;
-    login::ensure_login(&s.cfg, true)?;
+    if uses(&s.cfg, Provider::Grok) {
+        native::check_grok(&s.cfg)?;
+    }
+    if uses(&s.cfg, Provider::Antigravity) {
+        native::check_antigravity(&s.cfg)?;
+    }
     for repo in &s.cfg.repositories {
         ensure!(
             std::path::Path::new(&repo.path).join(".git").exists(),
@@ -208,31 +271,34 @@ pub fn check(s: &Service) -> Result<()> {
             repo.repository
         );
     }
-    let mut cmd = crate::process::clean(
-        &s.cfg.codex.executable,
-        std::path::Path::new(&s.cfg.repositories[0].path),
-        &s.cfg.repositories[0],
-    );
-    let native = s.cfg.supervisor.native_codex;
-    let help = crate::process::run(
-        cmd.args([if native { "app-server" } else { "exec" }, "--help"]),
-        "",
-        10,
-    )?
-    .checked()?;
-    if !native && !s.cfg.codex.reasoning_effort.is_empty() {
-        ensure!(
-            help.contains("--effort"),
-            "configured Codex CLI lacks --effort"
+    if uses(&s.cfg, Provider::Codex) {
+        login::ensure_login(&s.cfg, true)?;
+        let mut cmd = crate::process::clean(
+            &s.cfg.codex.executable,
+            std::path::Path::new(&s.cfg.repositories[0].path),
+            &s.cfg.repositories[0],
         );
-    }
-    let flags: &[&str] = if native {
-        &["--stdio"]
-    } else {
-        &["--ignore-user-config", "--ignore-rules", "--json", "resume"]
-    };
-    for &flag in flags {
-        ensure!(help.contains(flag), "configured Codex CLI lacks {flag}");
+        let native = s.cfg.supervisor.native_codex;
+        let help = crate::process::run(
+            cmd.args([if native { "app-server" } else { "exec" }, "--help"]),
+            "",
+            10,
+        )?
+        .checked()?;
+        if !native && !s.cfg.codex.reasoning_effort.is_empty() {
+            ensure!(
+                help.contains("--effort"),
+                "configured Codex CLI lacks --effort"
+            );
+        }
+        let flags: &[&str] = if native {
+            &["--stdio"]
+        } else {
+            &["--ignore-user-config", "--ignore-rules", "--json", "resume"]
+        };
+        for &flag in flags {
+            ensure!(help.contains(flag), "configured Codex CLI lacks {flag}");
+        }
     }
     if s.cfg.supervisor.github_intake {
         println!(
@@ -243,7 +309,7 @@ pub fn check(s: &Service) -> Result<()> {
         control::check(&s.cfg)?;
     }
     println!(
-        "Private {} and Codex CLI checked; {} configured projects. No task started.",
+        "Private {} and configured CLI capabilities checked; {} configured projects. No task started.",
         control::REPOSITORY,
         s.cfg.repositories.len()
     );
@@ -558,20 +624,29 @@ pub fn start(s: &Service, once: bool) -> Result<()> {
             roots.len() + 1
         );
     }
-    login::ensure_login(&s.cfg, !once)?;
-    eprintln!(
-        "Codex configuration: model={}, effort={}",
-        if s.cfg.codex.model.is_empty() {
-            "default"
-        } else {
-            &s.cfg.codex.model
-        },
-        if s.cfg.codex.reasoning_effort.is_empty() {
-            "default"
-        } else {
-            &s.cfg.codex.reasoning_effort
-        }
-    );
+    if uses(&s.cfg, Provider::Grok) {
+        native::check_grok(&s.cfg)?;
+    }
+    if uses(&s.cfg, Provider::Antigravity) {
+        native::check_antigravity(&s.cfg)?;
+    }
+    if uses(&s.cfg, Provider::Codex) {
+        login::ensure_login(&s.cfg, !once)?;
+        eprintln!(
+            "Codex configuration: model={}, effort={}",
+            if s.cfg.codex.model.is_empty() {
+                "default"
+            } else {
+                &s.cfg.codex.model
+            },
+            if s.cfg.codex.reasoning_effort.is_empty() {
+                "default"
+            } else {
+                &s.cfg.codex.reasoning_effort
+            }
+        );
+    }
+    eprintln!("Default supervisor CLI: {}", s.cfg.agent.provider.label());
     run(s, once)
 }
 
@@ -595,7 +670,7 @@ pub fn run(s: &Service, once: bool) -> Result<()> {
         [&recovery_time],
     )?;
     tx.execute("INSERT INTO mission_notices(bot,owner,message)
-        SELECT bot,owner,'上次 Codex 会话被中断，操作可能已部分执行。请检查后再继续，未自动重跑。' FROM supervisor_active_turn",[])?;
+        SELECT bot,owner,'上次 CLI 会话被中断，操作可能已部分执行。请检查后再继续，未自动重跑。' FROM supervisor_active_turn",[])?;
     tx.execute(
         "UPDATE supervisor_progress SET final_notice=(SELECT max(id) FROM mission_notices
          WHERE bot=supervisor_progress.bot AND owner=supervisor_progress.owner AND mission IS NULL),
@@ -718,7 +793,7 @@ fn run_job(
 }
 
 // One owner for GitHub intake, label projection and comment cursors.
-// Only Codex execution occupies a slot. Keep polling even at capacity.
+// Only CLI execution occupies a slot. Keep polling even at capacity.
 fn native_dispatch(s: &Service) -> Result<()> {
     use std::{thread, time::Instant};
     let limit = s.cfg.supervisor.max_concurrent_issues;
@@ -729,7 +804,10 @@ fn native_dispatch(s: &Service) -> Result<()> {
             .context("missing Telegram configuration")?
             .issue_poll_seconds,
     );
-    eprintln!("Native Codex App Server: independent Telegram Main, {limit} Issue slots, polling every {}s.",interval.as_secs());
+    eprintln!(
+        "Native CLI supervisor: independent Telegram Main, {limit} Issue slots, polling every {}s.",
+        interval.as_secs()
+    );
     thread::scope(|scope| {
         let mut running = BTreeMap::<i64, thread::ScopedJoinHandle<'_, Result<()>>>::new();
         let mut next = Instant::now();

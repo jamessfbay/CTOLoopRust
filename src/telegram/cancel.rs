@@ -29,11 +29,23 @@ impl Bot<'_> {
                 break;
             }
         }
-        let controls = [
+        let mut controls = vec![
             json!({"command":"cancel","description":"取消指定 Issue 和对应的 Worker"}),
             json!({"command":"sessions","description":"查看运行中的 Telegram 和 Issue 主会话"}),
             json!({"command":"close","description":"选择并停止一个正在运行的主会话"}),
         ];
+        if self.service.cfg.supervisor.native_codex {
+            controls.extend([
+                json!({"command":"cli","description":"查看或切换 CLI · status / codex / antigravity / grok / default"}),
+                json!({"command":"grok","description":"单次使用 Grok Build 执行任务"}),
+                json!({"command":"agy","description":"单次使用 Antigravity 执行任务"}),
+                json!({"command":"codex","description":"单次使用 Codex 执行任务"}),
+                json!({"command":"models","description":"查看已配置模型和分层调度用法"}),
+                json!({"command":"model","description":"设置 Main、项目或 Codex Worker 模型"}),
+                json!({"command":"effort","description":"设置 Main、项目或 Codex Worker 推理强度"}),
+                json!({"command":"workers","description":"设置项目 Worker 并发上限"}),
+            ]);
+        }
         if controls.iter().all(|c| commands.contains(c)) {
             return Ok(());
         }

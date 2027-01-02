@@ -91,6 +91,7 @@ pub(super) fn record_agent_start(
     progress_id: i64,
     thread: &str,
     agent: StartedAgent<'_>,
+    provider: crate::config::Provider,
 ) {
     let (role, repository) = match agent {
         StartedAgent::Advisor => ("advisor", None),
@@ -99,9 +100,9 @@ pub(super) fn record_agent_start(
     };
     if db
         .execute(
-            "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread,role,repository,active)
-             SELECT id,?1,?2,?3,1 FROM supervisor_progress WHERE id=?4 AND final_notice IS NULL",
-            params![thread, role, repository, progress_id],
+            "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread,role,repository,active,provider)
+             SELECT id,?1,?2,?3,1,?5 FROM supervisor_progress WHERE id=?4 AND final_notice IS NULL",
+            params![thread, role, repository, progress_id, provider.key()],
         )
         .is_err()
     {

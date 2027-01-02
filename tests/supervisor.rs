@@ -208,6 +208,17 @@ fn example_config_requires_an_operator_and_accepts_local_settings() -> Result<()
     let cfg = Config::parse(&configured, root.path())?;
     assert!(cfg.supervisor.enabled && cfg.workflow.governed());
     assert_eq!(cfg.supervisor.max_concurrent_issues, 5);
+    for bad in [
+        "provider='grok'\nworker_model='invalid'",
+        "max_workers=7",
+        "max_workers=0",
+        "model='--bad'",
+        "worker_reasoning_effort='wrong'",
+    ] {
+        let modified =
+            configured.replacen("[[repositories]]", &format!("[[repositories]]\n{bad}"), 1);
+        assert!(Config::parse(&modified, root.path()).is_err(), "{bad}");
+    }
     for n in [0, 1, 2, 32, 33] {
         let parsed = Config::parse(
             &configured.replace(
@@ -2528,3 +2539,588 @@ case "$1 $2" in
   *) echo "unexpected gh: $*" >&2; exit 3 ;;
 esac
 "#;
+
+fn headless_fixture(provider: &str, options: &str) -> Result<Fixture> {
+    let f = Fixture::new()?;
+    fs::write(f.at("bin/grok"), include_str!("fixtures/grok"))?;
+    fs::set_permissions(f.at("bin/grok"), fs::Permissions::from_mode(0o755))?;
+    fs::write(f.at("bin/agy"), include_str!("fixtures/agy"))?;
+    fs::set_permissions(f.at("bin/agy"), fs::Permissions::from_mode(0o755))?;
+    let config = CONFIG.replace(
+        "enabled = true",
+        &format!("enabled = true\ndirect_master = true\nnative_codex = true\n{options}"),
+    );
+    fs::write(
+        f.at("config.toml"),
+        format!("{config}\n[agent]\nprovider='{provider}'\n[antigravity]\nmodel='test-model'\n[grok]\nmodel='fixture-grok'\n"),
+    )?;
+    Ok(f)
+}
+
+fn send_cli(f: &Fixture, id: i64, messages: &[&str]) -> Result<()> {
+    let batch = messages.iter().enumerate().map(|(offset,text)| {
+        let key = id + offset as i64;
+        json!({"update_id":key,"message":{"message_id":key,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":text}})
+    }).collect::<Vec<_>>();
+    fs::write(f.at("telegram-inbox"), json!(batch).to_string())?;
+    f.once("telegram")?;
+    fs::write(f.at("telegram-inbox"), "[]")?;
+    Ok(())
+}
+
+#[test]
+fn antigravity_switches_at_enqueue_and_resumes_separate_cli_chats() -> Result<()> {
+    let f = headless_fixture("codex", "")?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch("DROP TABLE supervisor_chats;
+      CREATE TABLE supervisor_chats(bot INTEGER,owner INTEGER,thread TEXT UNIQUE,PRIMARY KEY(bot,owner));
+      INSERT INTO supervisor_chats VALUES(901,111,'01930000-0000-7000-8000-000000000055');")?;
+    send_cli(
+        &f,
+        1,
+        &[
+            "/cli@ctoloop_test_bot antigravity",
+            "/confirm CONFIDENTIAL",
+            "确认发布 CONFIDENTIAL",
+            "/codex@other_bot ignore",
+            "private-input",
+            "/cli codex",
+            "/agy@ctoloop_test_bot again",
+            "/cli status",
+            "/codex original",
+            "/cli nonexistent",
+        ],
+    )?;
+    let stored:String=db.query_row("SELECT group_concat(provider,',') FROM (SELECT provider FROM supervisor_questions ORDER BY id)",[],|r|r.get(0))?;
+    assert_eq!(stored, "antigravity,antigravity,codex");
+    assert!(f
+        .messages()?
+        .iter()
+        .any(|s| s.contains("Telegram Main · Antigravity")));
+    for _ in 0..2 {
+        f.once("supervise")?;
+    }
+    let prior: String = db.query_row(
+        "SELECT thread FROM supervisor_chats WHERE provider='codex'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(prior.ends_with("0055"));
+    let thread: String = db.query_row(
+        "SELECT thread FROM supervisor_chats WHERE provider='antigravity'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        fs::read_to_string(f.at("agy-calls"))?,
+        format!("plan new {thread} repo\nplan resume {thread} repo\n")
+    );
+    f.once("telegram")?;
+    assert_eq!(
+        f.messages()?
+            .iter()
+            .filter(|s| *s == "agy answered")
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn grok_antigravity_and_codex_route_all_mixed_project_pairs() -> Result<()> {
+    for (main, other) in [
+        ("antigravity", "codex"),
+        ("codex", "antigravity"),
+        ("grok", "codex"),
+        ("codex", "grok"),
+        ("grok", "antigravity"),
+        ("antigravity", "grok"),
+    ] {
+        let f = headless_fixture(main, "direct_write_all_repositories=true")?;
+        fs::create_dir_all(f.at("second/.git"))?;
+        let config = fs::read_to_string(f.at("config.toml"))?;
+        fs::write(
+            f.at("config.toml"),
+            format!(
+                r#"{config}
+[[repositories]]
+repository="org/second"
+provider="{other}"
+path="second"
+worktree_root="work2"
+[[repositories.validation]]
+name="tests"
+argv=["check","tests"]
+"#
+            ),
+        )?;
+        fs::write(f.at("bin/codex"), include_str!("fixtures/codex-delegation"))?;
+        send_cli(&f, 1, &["both projects"])?;
+        f.once("supervise")?;
+        let db = Connection::open(f.at("state/runs.sqlite3"))?;
+        for provider in [main, other] {
+            let counts:(i64,i64,i64)=db.query_row("SELECT sum(role='project'),sum(role='worker'),sum(active) FROM supervisor_started_agents WHERE provider=?",[provider],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            assert_eq!(counts, (1, 2, 0), "{provider}");
+        }
+        f.once("telegram")?;
+        let expected = if main == "codex" {
+            "Main merged repo collected 1/2, second collected 1/2"
+        } else if main == "grok" {
+            "grok merged"
+        } else {
+            "agy merged"
+        };
+        assert_eq!(f.messages()?.last().unwrap(), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn antigravity_only_issue_needs_no_codex_and_keeps_its_own_binding() -> Result<()> {
+    let f = headless_fixture("antigravity", "github_intake=true\ngithub_status=true")?;
+    fs::write(f.at("bin/codex"), "#!/bin/sh\nexit 1\n")?;
+    let config = fs::read_to_string(f.at("config.toml"))?
+        .replace(
+            "[agent]",
+            "[agent]\nmodel='issue-planner'\nreasoning_effort='high'",
+        )
+        .replace(
+            "[[repositories]]",
+            "[[repositories]]\nmodel='issue-project'\nreasoning_effort='medium'\nmax_workers=3",
+        );
+    fs::write(f.at("config.toml"), config)?;
+    fs::write(f.at("routing-test"), "")?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"[task] one project","body":"one project"}).to_string(),
+    )?;
+    fs::write(f.at("comments"), "")?;
+    send_cli(
+        &f,
+        1,
+        &[
+            "/model main private-main",
+            "/model project repo private-project",
+            "/cli main grok",
+            "/cli project repo codex",
+        ],
+    )?;
+    f.once("supervise")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let report: String =
+        db.query_row("SELECT last FROM missions WHERE issue=52", [], |r| r.get(0))?;
+    assert!(
+        report.contains("Antigravity handoff") && report.contains("agy merged"),
+        "{report}"
+    );
+    assert_eq!(
+        db.query_row("SELECT role FROM mission_sessions", [], |r| r
+            .get::<_, String>(0))?,
+        "master:antigravity"
+    );
+    assert_eq!(
+        fs::read_to_string(f.at("agy-routing"))?,
+        "plan issue-planner high\nproject issue-project medium\ncollect issue-planner high\n"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_chats", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn antigravity_rejects_wrong_thread_failed_result_and_unknown_project() -> Result<()> {
+    let f = headless_fixture("antigravity", "")?;
+    send_cli(&f, 1, &["chat", "fail", "wrong", "invalid project"])?;
+    f.once("supervise")?;
+    for (i, flag) in ["fail", "wrong-session", "invalid-project"]
+        .iter()
+        .enumerate()
+    {
+        fs::write(f.at(flag), "")?;
+        let out = run(
+            f.command(env!("CARGO_BIN_EXE_ctoloop"))?
+                .args(["--config", "config.toml", "supervise", "--once"])
+                .env("CTOLOOP_CONTROL_GITHUB_TOKEN", "fixture-control"),
+            "",
+            20,
+        )?;
+        assert_eq!(out.code, 0, "{}", out.err);
+        assert!(
+            out.err.contains("Antigravity conversation failed"),
+            "{i}: {}",
+            out.err
+        );
+        assert!(!out.err.contains("secret-"));
+        fs::remove_file(f.at(flag))?;
+    }
+    f.once("telegram")?;
+    assert_eq!(
+        f.messages()?
+            .iter()
+            .filter(|s| s.contains("Antigravity 未返回"))
+            .count(),
+        3
+    );
+    assert_eq!(fs::read_to_string(f.at("agy-calls"))?.lines().count(), 4);
+    Ok(())
+}
+
+#[test]
+fn antigravity_cancel_keeps_the_main_binding_and_removes_live_status() -> Result<()> {
+    let f = headless_fixture("antigravity", "")?;
+    fs::write(f.at("hold"), "")?;
+    send_cli(&f, 1, &["private-input"])?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    std::thread::scope(|scope| -> Result<()> {
+        let turn = scope.spawn(|| f.once("supervise"));
+        let active = || {
+            db.query_row(
+                "SELECT count(*) FROM supervisor_live_sessions WHERE thread IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        for _ in 0..160 {
+            if active()? == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(active()?, 1);
+        send_cli(&f, 2, &["/sessions", "/close main"])?;
+        turn.join().unwrap()?;
+        assert_eq!(active()?, 0);
+        Ok(())
+    })?;
+    f.once("telegram")?;
+    let replies = f.messages()?;
+    assert!(replies.iter().any(|s| s.contains("Antigravity")
+        && s.contains("主 Session")
+        && s.contains("配置 · test-model")));
+    assert!(replies.last().unwrap().contains("本轮已停止"));
+    assert_eq!(
+        db.query_row("SELECT provider FROM supervisor_chats", [], |r| r
+            .get::<_, String>(0))?,
+        "antigravity"
+    );
+    Ok(())
+}
+
+#[test]
+fn antigravity_missing_worker_never_produces_a_successful_handoff() -> Result<()> {
+    let f = headless_fixture("antigravity", "")?;
+    fs::write(f.at("no-workers"), "")?;
+    send_cli(&f, 1, &["one project"])?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    let calls = fs::read_to_string(f.at("agy-calls"))?;
+    assert!(calls.contains("project new") && !calls.contains("collect resume"));
+    assert!(f.messages()?.last().unwrap().contains("Antigravity 未返回"));
+    Ok(())
+}
+
+#[test]
+fn antigravity_readonly_checkout_denies_commands_and_file_writes() -> Result<()> {
+    let f = headless_fixture("antigravity", "")?;
+    fs::create_dir_all(f.at("second/.git"))?;
+    fs::write(f.at("readonly-second"), "")?;
+    let config = fs::read_to_string(f.at("config.toml"))?;
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{config}
+[[repositories]]
+repository="org/second"
+path="second"
+worktree_root="work2"
+[[repositories.validation]]
+name="tests"
+argv=["check","tests"]
+"#
+        ),
+    )?;
+    send_cli(&f, 1, &["both projects"])?;
+    f.once("supervise")?;
+    f.once("telegram")?;
+    assert_eq!(f.messages()?.last().unwrap(), "agy merged");
+    Ok(())
+}
+
+#[test]
+fn grok_migrates_preferences_and_resumes_only_its_own_telegram_session() -> Result<()> {
+    let f = headless_fixture("codex", "")?;
+    f.once("telegram")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    db.execute_batch("DROP TABLE supervisor_cli_preferences;
+        CREATE TABLE supervisor_cli_preferences(bot INTEGER,owner INTEGER,provider TEXT CHECK(provider IN ('codex','antigravity')),PRIMARY KEY(bot,owner));
+        INSERT INTO supervisor_cli_preferences VALUES(901,111,'antigravity');")?;
+    send_cli(
+        &f,
+        1,
+        &[
+            "/cli status",
+            "/grok@ctoloop_test_bot private-input",
+            "/cli grok",
+            "/confirm hidden",
+            "hello",
+            "/cli default",
+            "/cli status",
+        ],
+    )?;
+    let replies = f.messages()?;
+    assert!(replies
+        .iter()
+        .any(|s| s.contains("Telegram Main · Antigravity")));
+    assert!(replies.iter().any(|s| s.contains("Telegram Main · Grok")));
+    assert!(replies.last().unwrap().contains("Telegram Main · Codex"));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM supervisor_questions WHERE provider='grok'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    for _ in 0..2 {
+        f.once("supervise")?;
+    }
+    let id: String = db.query_row(
+        "SELECT thread FROM supervisor_chats WHERE provider='grok'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        fs::read_to_string(f.at("grok-calls"))?,
+        format!("plan new {id} repo\nplan resume {id} repo\n")
+    );
+    f.once("telegram")?;
+    assert_eq!(
+        f.messages()?
+            .iter()
+            .filter(|s| *s == "grok answered")
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn grok_issue_isolates_main_and_fails_closed_on_legacy_cli() -> Result<()> {
+    let f = headless_fixture("grok", "github_intake=true\ngithub_status=true")?;
+    fs::write(f.at("bin/codex"), "#!/bin/sh\nexit 1\n")?;
+    fs::write(
+        f.at("issue"),
+        json!({"state":"open","title":"[task] one project","body":"one project"}).to_string(),
+    )?;
+    fs::write(f.at("comments"), "")?;
+    f.once("telegram")?;
+    fs::write(f.at("legacy"), "")?;
+    let out = run(
+        f.command(env!("CARGO_BIN_EXE_ctoloop"))?.args([
+            "--config",
+            "config.toml",
+            "supervise",
+            "--once",
+        ]),
+        "",
+        10,
+    )?;
+    assert_ne!(out.code, 0);
+    assert!(out.err.contains("2.x required"));
+    fs::remove_file(f.at("legacy"))?;
+    f.once("supervise")?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let report: String =
+        db.query_row("SELECT last FROM missions WHERE issue=52", [], |r| r.get(0))?;
+    assert!(
+        report.contains("Grok handoff") && report.contains("grok merged"),
+        "{report}"
+    );
+    assert_eq!(
+        db.query_row("SELECT role FROM mission_sessions", [], |r| r
+            .get::<_, String>(0))?,
+        "master:grok"
+    );
+    Ok(())
+}
+
+#[test]
+fn grok_drops_invalid_results_without_fallback() -> Result<()> {
+    let f = headless_fixture("grok", "")?;
+    send_cli(&f, 1, &["wrong-thread", "missing-result", "failed-turn"])?;
+    for _ in 0..3 {
+        f.once("supervise")?;
+    }
+    f.once("telegram")?;
+    let messages = f.messages()?;
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|s| s.contains("Grok 未返回"))
+            .count(),
+        3
+    );
+    assert!(!messages
+        .iter()
+        .any(|s| s.contains("private thinking") || s.contains("transient")));
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM supervisor_chats", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_routing_freezes_main_project_and_worker_choices_at_enqueue() -> Result<()> {
+    let f = headless_fixture("codex", "direct_write_all_repositories=true")?;
+    fs::create_dir_all(f.at("second/.git"))?;
+    let config = fs::read_to_string(f.at("config.toml"))?;
+    fs::write(
+        f.at("config.toml"),
+        format!(
+            r#"{config}
+[[repositories]]
+repository="org/second"
+path="second"
+worktree_root="work2"
+[[repositories.validation]]
+name="tests"
+argv=["check","tests"]
+"#
+        ),
+    )?;
+    fs::write(f.at("routing-test"), "")?;
+    fs::write(f.at("bin/codex"), include_str!("fixtures/codex-delegation"))?;
+    send_cli(
+        &f,
+        1,
+        &[
+            "/cli main grok",
+            "/model main planner-v1",
+            "/effort main xhigh",
+            "/cli project repo agy",
+            "/model project org/repo google-v1",
+            "/effort project REPO medium",
+            "/workers repo 3",
+            "/cli project second codex",
+            "/model project second coordinator-v1",
+            "/effort project second high",
+            "/model worker second worker-v1",
+            "/effort worker second low",
+            "/workers second 2",
+        ],
+    )?;
+    send_cli(
+        &f,
+        21,
+        &[
+            "both projects",
+            "/cli main codex",
+            "/model worker second worker-v2",
+            "/workers second 5",
+            "/cli project repo grok",
+        ],
+    )?;
+    f.once("supervise")?;
+    assert_eq!(
+        fs::read_to_string(f.at("grok-routing"))?,
+        "plan planner-v1 xhigh\nsummary planner-v1 xhigh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.at("agy-routing"))?,
+        "project google-v1 medium\n"
+    );
+    assert!(!f.at("codex-fixture-error").exists());
+    f.once("telegram")?;
+    assert_eq!(f.messages()?.last().unwrap(), "grok merged");
+    Ok(())
+}
+
+#[test]
+fn routing_controls_validate_scope_reset_and_keep_provider_defaults_separate() -> Result<()> {
+    let f = headless_fixture("codex", "max_workers_per_project=5")?;
+    let config = fs::read_to_string(f.at("config.toml"))?
+        .replace(
+            "[agent]",
+            "[agent]\nmodel='main-base'\nreasoning_effort='high'",
+        )
+        .replace(
+            "[[repositories]]",
+            "[[repositories]]\nmodel='project-base'\nworker_model='worker-base'\nmax_workers=3",
+        );
+    fs::write(f.at("config.toml"), config)?;
+    send_cli(
+        &f,
+        1,
+        &[
+            "/model@ctoloop_test_bot main main-chat",
+            "/model worker repo chat-worker",
+            "/effort main ultra",
+            "/workers repo 2",
+            "/models",
+            "/cli status",
+            "/cli worker repo grok",
+            "/workers repo 4",
+            "/model project repo --bad",
+            "/model main sk-test12345678901234",
+            "/effort main bogus",
+            "/cli project missing agy",
+            "/grok temporary",
+            "/cli main agy",
+            "/model worker repo invalid",
+            "google turn",
+        ],
+    )?;
+    send_cli(
+        &f,
+        30,
+        &[
+            "/cli default",
+            "codex turn",
+            "/model main default",
+            "/model worker repo default",
+            "/workers repo default",
+            "/effort main default",
+            "restored",
+        ],
+    )?;
+    let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    let mut stmt = db.prepare("SELECT routing FROM supervisor_questions ORDER BY id")?;
+    let plans = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .map(|s| serde_json::from_str::<Value>(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(plans.len(), 4);
+    for (i, model) in ["fixture-grok", "test-model"].iter().enumerate() {
+        assert_eq!(plans[i]["main"]["session"]["model"], *model);
+        assert_eq!(plans[i]["main"]["session"]["effort"], "");
+        assert_eq!(plans[i]["projects"]["org/repo"]["session"]["model"], *model);
+        assert_eq!(plans[i]["projects"]["org/repo"]["worker"]["model"], "");
+    }
+    for (i, model, effort, worker, limit) in [
+        (2, "main-chat", "ultra", "chat-worker", 2),
+        (3, "main-base", "high", "worker-base", 3),
+    ] {
+        assert_eq!(
+            plans[i]["main"]["session"],
+            json!({"model":model,"effort":effort})
+        );
+        let project = &plans[i]["projects"]["org/repo"];
+        assert_eq!(project["session"]["model"], "project-base");
+        assert_eq!(project["worker"]["model"], worker);
+        assert_eq!(project["workers"], limit);
+    }
+    let messages = f.messages()?.join("\n");
+    assert!(messages.contains("Issue Main · Codex · main-base / high"));
+    assert!(messages.contains("由 CLI 管理，未更改"));
+    assert!(!messages.contains("sk-test"));
+    Ok(())
+}

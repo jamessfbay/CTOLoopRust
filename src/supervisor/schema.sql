@@ -92,11 +92,25 @@ CREATE TABLE IF NOT EXISTS supervisor_gateway (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     bot INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS supervisor_routing (
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    preferences TEXT NOT NULL,
+    PRIMARY KEY(bot,owner)
+);
+CREATE TABLE IF NOT EXISTS supervisor_cli_preferences (
+    bot INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    provider TEXT NOT NULL CHECK(provider IN ('codex','antigravity','grok')),
+    PRIMARY KEY(bot,owner)
+);
 CREATE TABLE IF NOT EXISTS supervisor_chats (
     bot INTEGER NOT NULL,
     owner INTEGER NOT NULL,
-    thread TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    PRIMARY KEY(bot,owner)
+    provider TEXT NOT NULL DEFAULT 'codex',
+    thread TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(provider,thread),
+    PRIMARY KEY(bot,owner,provider)
 );
 -- A direct turn may have edited files before a crash. Never replay it automatically.
 CREATE TABLE IF NOT EXISTS supervisor_active_turn (

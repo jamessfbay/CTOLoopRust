@@ -83,7 +83,15 @@ else:
     assert settings["config"]["plugins"]["fixture_plugin"]["enabled"] is False
     assert "ctoloop_delegation" not in settings["config"]["mcp_servers"]
     assert not any(v.startswith("mcp_servers.ctoloop_delegation.") for v in sys.argv)
-    assert settings["config"]["agents"]["max_threads"] == 6
+    if (root / "routing-test").exists():
+        agents = settings["config"]["agents"]
+        assert agents["max_threads"] == 2
+        assert agents["default_subagent_model"] == "worker-v1"
+        assert agents["default_subagent_reasoning_effort"] == "low"
+        assert settings["model"] == "coordinator-v1"
+        assert "up to 2 concurrent agents" in instruction
+    else:
+        assert settings["config"]["agents"]["max_threads"] == 6
     assert settings["config"]["agents"]["max_depth"] == 1
     assert settings["approvalPolicy"] == "never"
     assert settings["sandbox"] == "workspace-write"
@@ -97,6 +105,8 @@ send(id=2, result={"thread": {"id": thread, "ephemeral": ephemeral}, "cwd": str(
                    "approvalPolicy": settings["approvalPolicy"], "approvalsReviewer": "user"})
 request = receive()
 task = request["params"]["input"][0]["text"]
+if (root / "routing-test").exists():
+    assert request["params"]["effort"] == "high"
 assert request["method"] == "turn/start"
 send(id=3, result={"turn": {"id": "round"}})
 bound = {"threadId": thread, "turnId": "round"}

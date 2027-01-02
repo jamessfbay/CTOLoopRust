@@ -13,6 +13,7 @@ struct Status {
 #[derive(Default)]
 struct ProjectAgents {
     coordinator: Option<String>,
+    provider: crate::config::Provider,
     workers: SubAgents,
 }
 
@@ -28,9 +29,18 @@ impl SubAgents {
         self.active += usize::from(active);
     }
 
-    fn append(&self, text: &mut String, role: &str) {
+    fn append(&self, text: &mut String, role: &str, provider: crate::config::Provider) {
+        if provider == crate::config::Provider::Grok && self.ids.is_empty() {
+            text.push_str(&format!("\n  {role} Sub Agent · 暂未收到线程 ID"));
+            return;
+        }
+        let estimate = if provider != crate::config::Provider::Codex && self.active > 0 {
+            "（估计）"
+        } else {
+            ""
+        };
         text.push_str(&format!(
-            "\n  {role} Sub Agent 已启动 {} · 执行中 {}",
+            "\n  {role} Sub Agent 已启动 {} · 执行中 {}{estimate}",
             self.ids.len(),
             self.active
         ));
@@ -68,7 +78,7 @@ pub(super) fn append_sessions(
     text: &mut String,
 ) -> rusqlite::Result<()> {
     let mut statement = db.prepare(
-        "SELECT thread,role,repository,active FROM supervisor_started_agents WHERE progress_id=? ORDER BY thread",
+        "SELECT thread,role,repository,active,provider FROM supervisor_started_agents WHERE progress_id=? ORDER BY thread",
     )?;
     let mut rows = statement.query([progress])?;
     let mut advisors = SubAgents::default();
@@ -83,7 +93,12 @@ pub(super) fn append_sessions(
         children += 1;
         match (role.as_str(), repository) {
             ("advisor", _) => advisors.push(thread, active),
-            ("project", Some(repo)) => projects.entry(repo).or_default().coordinator = Some(thread),
+            ("project", Some(repo)) => {
+                let entry = projects.entry(repo).or_default();
+                entry.coordinator = Some(thread);
+                entry.provider =
+                    crate::config::Provider::parse(&row.get::<_, String>(4)?).unwrap_or_default();
+            }
             ("worker", Some(repo)) => projects
                 .entry(repo)
                 .or_default()
@@ -93,33 +108,59 @@ pub(super) fn append_sessions(
         }
     }
 
+    let (provider, routing): (String, Option<String>) = db.query_row(
+        "SELECT provider,routing FROM supervisor_progress WHERE id=?",
+        [progress],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let plan = routing
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<crate::supervisor::routing::Plan>(s).ok());
+    let main_provider = crate::config::Provider::parse(&provider).unwrap_or_default();
+    let label = main_provider.label();
     let main_id = main.map_or_else(|| "启动中".to_owned(), session_id);
     let subagents = advisors.ids.len()
         + projects
             .values()
             .map(|p| p.workers.ids.len())
             .sum::<usize>();
+    let count_label = if main_provider == crate::config::Provider::Grok
+        || projects
+            .values()
+            .any(|p| p.provider == crate::config::Provider::Grok)
+    {
+        "本轮已记录"
+    } else {
+        "本轮已启动"
+    };
     text.push_str(&format!(
-        "\n本轮已启动 Agent {} 个 · 其中 Sub Agent {subagents} 个\n主 Session {main_id} · Agent {} 个",
+        "\n{count_label} Agent {} 个 · 其中 Sub Agent {subagents} 个 · {label}\n主 Session {main_id} · Agent {} 个",
         1 + children,
         1 + advisors.ids.len()
     ));
-    advisors.append(text, "顾问");
+    advisors.append(text, "顾问", main_provider);
+    if let Some(plan) = &plan {
+        text.push_str(&format!("\n  配置 · {}", plan.main.describe()));
+    }
     if projects.is_empty() {
         text.push_str("\n项目子 Session 尚未启动 · Agent 0 个");
     }
     for (repo, project) in projects {
         let label = clip(&repo, 80);
+        let engine = project.provider.label();
         let coordinator = usize::from(project.coordinator.is_some());
         let project_id = project
             .coordinator
             .as_deref()
             .map_or_else(|| "ID 暂不可用".to_owned(), session_id);
         text.push_str(&format!(
-            "\n项目子 Session {label} {project_id} · Agent {} 个",
+            "\n项目子 Session {label} {project_id} · {engine} · Agent {} 个",
             coordinator + project.workers.ids.len()
         ));
-        project.workers.append(text, "Worker");
+        project.workers.append(text, "Worker", project.provider);
+        if let Some(route) = plan.as_ref().and_then(|p| p.projects.get(&repo)) {
+            text.push_str(&format!("\n  配置 · {}", route.describe()));
+        }
     }
     if unknown > 0 {
         text.push_str(&format!("\n未分类子 Agent {unknown} 个"));
@@ -148,7 +189,7 @@ impl Bot<'_> {
         )?;
         let mut stmt = db.prepare(
             "SELECT p.id,p.owner,p.message_id,p.final_notice IS NOT NULL,p.started,p.stage,p.operations,i.title,i.stage,c.body,
-                    live.thread
+                    live.thread,p.provider
              FROM supervisor_progress p LEFT JOIN supervisor_issue_progress i ON i.progress_id=p.id
              LEFT JOIN supervisor_commentary c ON c.progress_id=p.id
              LEFT JOIN supervisor_live_sessions live ON live.bot=p.bot AND live.owner=p.owner AND live.issue=COALESCE(i.issue,0)
@@ -173,7 +214,12 @@ impl Bot<'_> {
                         format!("{title}\n{stage} · 已处理 {operations} 项操作 · {time}")
                     }
                     Some(title) => format!("{title}\n{time}"),
-                    None => format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作"),
+                    None => {
+                        let label = crate::config::Provider::parse(&r.get::<_, String>(11)?)
+                            .unwrap_or_default()
+                            .label();
+                        format!("{label} 运行中 · {time}\n{stage} · 已处理 {operations} 项操作")
+                    }
                 };
                 if working && !finished && self.service.cfg.supervisor.native_codex {
                     let thread: Option<String> = r.get(10)?;

@@ -68,7 +68,17 @@ pub(crate) fn ingest_attachment(
         Ok(data) => data,
         Err(reason) => return reply(db, bot, owner, None, reason),
     };
-    chat::enqueue(db, bot, owner, &prompt)?;
+    let provider = chat::selected(s, db, bot, owner)?;
+    if provider != Provider::Codex {
+        return reply(
+            db,
+            bot,
+            owner,
+            None,
+            "当前 CLI 暂不接收附件。请用 /cli codex 切换后重新发送。",
+        );
+    }
+    chat::enqueue(s, db, bot, owner, &prompt, provider)?;
     if let Some(path) = image {
         db.execute(
             "INSERT INTO supervisor_images(question_id,path) VALUES(?,?)",
@@ -89,7 +99,41 @@ pub fn ingest(s: &Service, db: &Connection, bot: i64, message: &serde_json::Valu
     }
     // The Telegram poller handles session controls before dispatching regular chat.
     if s.cfg.supervisor.direct_master {
-        return super::chat::enqueue(db, bot, owner, text);
+        let mut provider = chat::selected(s, db, bot, owner)?;
+        let mut task = text;
+        if s.cfg.supervisor.native_codex {
+            let (cmd, arg) = text
+                .trim()
+                .split_once(char::is_whitespace)
+                .unwrap_or((text.trim(), ""));
+            let arg = arg.trim();
+            let respond = |msg: &str| reply(db, bot, owner, None, msg);
+            if matches!(cmd, "/cli" | "/model" | "/models" | "/effort" | "/workers") {
+                return respond(&routing::control(s, db, bot, owner, cmd, arg)?);
+            }
+            if let Some(choice) = cmd.strip_prefix('/').and_then(Provider::parse) {
+                if arg.is_empty() {
+                    return respond("请在 /agy、/grok 或 /codex 后填写任务。");
+                }
+                task = arg;
+                provider = choice;
+            }
+        }
+        if provider != Provider::Codex
+            && matches!(
+                task.split_whitespace().next(),
+                Some("/confirm" | "确认发布")
+            )
+        {
+            return reply(
+                db,
+                bot,
+                owner,
+                None,
+                "发布确认只能由 Codex Main 处理。请使用原预览中的确认按钮或 /codex 命令。",
+            );
+        }
+        return chat::enqueue(s, db, bot, owner, task, provider);
     }
     let text = text.trim();
     let respond = |m: Option<i64>, body: &str| reply(db, bot, owner, m, body);
@@ -127,7 +171,7 @@ pub fn ingest(s: &Service, db: &Connection, bot: i64, message: &serde_json::Valu
         Ok(db.last_insert_rowid())
     };
     match &action {
-        Intent::Chat => return super::chat::enqueue(db, bot, owner, text),
+        Intent::Chat => return super::chat::enqueue(s, db, bot, owner, text, Provider::Codex),
         Intent::Help => return respond(None, HELP),
         Intent::List => {
             let mut stmt = db.prepare(
