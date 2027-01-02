@@ -156,10 +156,12 @@ CREATE TABLE IF NOT EXISTS supervisor_commentary (
     progress_id INTEGER PRIMARY KEY REFERENCES supervisor_progress(id) ON DELETE CASCADE,
     body TEXT NOT NULL
 );
--- Count each observed child thread only once per Telegram turn.
+-- Count each observed child thread only once per turn.
 CREATE TABLE IF NOT EXISTS supervisor_started_agents (
     progress_id INTEGER NOT NULL REFERENCES supervisor_progress(id) ON DELETE CASCADE,
     thread TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'unknown' CHECK(role IN ('unknown','advisor','project','worker')),
+    repository TEXT,
     PRIMARY KEY (progress_id, thread)
 );
 CREATE TRIGGER IF NOT EXISTS clear_finished_commentary

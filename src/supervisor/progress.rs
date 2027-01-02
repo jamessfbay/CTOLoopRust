@@ -80,19 +80,38 @@ pub(super) struct Observer<'a> {
     operations: i64,
 }
 
+pub(super) enum StartedAgent<'a> {
+    Advisor,
+    Project(&'a str),
+    Worker(&'a str),
+}
+
+pub(super) fn record_agent_start(
+    db: &Connection,
+    progress_id: i64,
+    thread: &str,
+    agent: StartedAgent<'_>,
+) {
+    let (role, repository) = match agent {
+        StartedAgent::Advisor => ("advisor", None),
+        StartedAgent::Project(repo) => ("project", Some(repo)),
+        StartedAgent::Worker(repo) => ("worker", Some(repo)),
+    };
+    if db
+        .execute(
+            "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread,role,repository)
+             SELECT id,?1,?2,?3 FROM supervisor_progress WHERE id=?4 AND final_notice IS NULL",
+            params![thread, role, repository, progress_id],
+        )
+        .is_err()
+    {
+        eprintln!("Codex agent count update unavailable");
+    }
+}
+
 impl<'a> Observer<'a> {
-    pub(super) fn record_agent_start(&self, thread: &str) {
-        if self
-            .db
-            .execute(
-                "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread)
-             SELECT id,?1 FROM supervisor_progress WHERE id=?2 AND final_notice IS NULL",
-                params![thread, self.id],
-            )
-            .is_err()
-        {
-            eprintln!("Codex agent count update unavailable");
-        }
+    pub fn id(&self) -> i64 {
+        self.id
     }
 
     pub fn observe(&mut self, event: &Value) {

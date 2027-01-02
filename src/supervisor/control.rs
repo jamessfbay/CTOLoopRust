@@ -13,6 +13,7 @@ const GOAL_CHARS: usize = 4096;
 pub(super) mod attachments;
 mod notifications;
 pub(super) mod status;
+pub(super) use notifications::begin_native_progress;
 
 struct Control<'a> {
     gh: &'a str,

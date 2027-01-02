@@ -3,6 +3,7 @@ mod authority;
 mod chat;
 mod codex;
 mod control;
+mod delegation;
 mod intent;
 mod journal;
 mod login;
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::OpenOptions, sync::atomic::Ordering, time::Duration};
 
 pub(crate) use control::status::stop_issue;
+pub use delegation::serve as serve_delegation_tool;
 pub use messages::ingest;
 pub(crate) use messages::{claim_input, ingest_attachment, private_sender};
 pub use publish::serve_tool;
@@ -172,7 +174,22 @@ fn authorized(s: &Service, owner: i64) -> bool {
 
 pub fn init(s: &Service) -> Result<()> {
     ensure!(s.cfg.supervisor.enabled, "enable [supervisor] first");
-    s.db.conn()?.execute_batch(include_str!("schema.sql"))?;
+    let mut db = s.db.conn()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    let has_roles: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('supervisor_started_agents') WHERE name='role')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_roles {
+        tx.execute_batch(
+            "ALTER TABLE supervisor_started_agents
+                ADD COLUMN role TEXT NOT NULL DEFAULT 'unknown' CHECK(role IN ('unknown','advisor','project','worker'));
+             ALTER TABLE supervisor_started_agents ADD COLUMN repository TEXT;",
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

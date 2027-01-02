@@ -1,4 +1,6 @@
 use super::*;
+use rusqlite::Connection;
+use std::collections::BTreeMap;
 
 struct Status {
     id: i64,
@@ -6,6 +8,101 @@ struct Status {
     message: Option<i64>,
     finished: bool,
     text: String,
+}
+
+#[derive(Default)]
+struct ProjectAgents {
+    coordinator: Option<String>,
+    workers: Vec<String>,
+}
+
+fn session_id(thread: &str) -> String {
+    let suffix = thread
+        .get(thread.len().saturating_sub(8)..)
+        .unwrap_or(thread);
+    format!("…{suffix}")
+}
+
+fn session_ids(threads: &[String]) -> String {
+    const VISIBLE: usize = 6;
+    let mut ids = threads
+        .iter()
+        .take(VISIBLE)
+        .map(|t| session_id(t))
+        .collect::<Vec<_>>()
+        .join("、");
+    if threads.len() > VISIBLE {
+        ids.push_str(&format!(" 等 {} 个", threads.len()));
+    }
+    ids
+}
+
+fn append_sessions(
+    db: &Connection,
+    progress: i64,
+    main: Option<&str>,
+    text: &mut String,
+) -> rusqlite::Result<()> {
+    let mut statement = db.prepare(
+        "SELECT thread,role,repository FROM supervisor_started_agents WHERE progress_id=? ORDER BY thread",
+    )?;
+    let mut rows = statement.query([progress])?;
+    let mut advisors = Vec::new();
+    let mut projects = BTreeMap::<String, ProjectAgents>::new();
+    let mut children = 0;
+    let mut unknown = 0;
+    while let Some(row) = rows.next()? {
+        let thread: String = row.get(0)?;
+        let role: String = row.get(1)?;
+        let repository: Option<String> = row.get(2)?;
+        children += 1;
+        match (role.as_str(), repository) {
+            ("advisor", _) => advisors.push(thread),
+            ("project", Some(repo)) => projects.entry(repo).or_default().coordinator = Some(thread),
+            ("worker", Some(repo)) => projects.entry(repo).or_default().workers.push(thread),
+            _ => unknown += 1,
+        }
+    }
+
+    let main_id = main.map_or_else(|| "启动中".to_owned(), session_id);
+    text.push_str(&format!(
+        "\n本轮已启动 Agent {} 个\n主 Session {main_id} · Agent {} 个（Main 1 · 顾问 {}）",
+        1 + children,
+        1 + advisors.len(),
+        advisors.len()
+    ));
+    if !advisors.is_empty() {
+        text.push_str(&format!(
+            "\n  顾问子 Session {}（各 1 个 Agent）",
+            session_ids(&advisors)
+        ));
+    }
+    if projects.is_empty() {
+        text.push_str("\n项目子 Session 尚未启动 · Agent 0 个");
+    }
+    for (repo, project) in projects {
+        let label = clip(&repo, 80);
+        let coordinator = usize::from(project.coordinator.is_some());
+        let project_id = project
+            .coordinator
+            .as_deref()
+            .map_or_else(|| "ID 暂不可用".to_owned(), session_id);
+        let workers = project.workers.len();
+        text.push_str(&format!(
+            "\n项目子 Session {label} {project_id} · Agent {} 个（项目 {coordinator} · Worker {workers}）",
+            coordinator + workers
+        ));
+        if workers > 0 {
+            text.push_str(&format!(
+                "\n  Worker 子 Session {}（各 1 个 Agent）",
+                session_ids(&project.workers)
+            ));
+        }
+    }
+    if unknown > 0 {
+        text.push_str(&format!("\n未分类子 Agent {unknown} 个"));
+    }
+    Ok(())
 }
 
 impl Bot<'_> {
@@ -29,9 +126,10 @@ impl Bot<'_> {
         )?;
         let mut stmt = db.prepare(
             "SELECT p.id,p.owner,p.message_id,p.final_notice IS NOT NULL,p.started,p.stage,p.operations,i.title,i.stage,c.body,
-                    (SELECT count(*) FROM supervisor_started_agents a WHERE a.progress_id=p.id)
+                    live.thread
              FROM supervisor_progress p LEFT JOIN supervisor_issue_progress i ON i.progress_id=p.id
              LEFT JOIN supervisor_commentary c ON c.progress_id=p.id
+             LEFT JOIN supervisor_live_sessions live ON live.bot=p.bot AND live.owner=p.owner AND live.issue=COALESCE(i.issue,0)
              WHERE p.bot=? AND p.next_at<=?
              AND (final_notice IS NULL OR NOT EXISTS (
                SELECT 1 FROM mission_notices n WHERE n.bot=p.bot AND n.owner=p.owner
@@ -40,38 +138,34 @@ impl Bot<'_> {
         )?;
         let statuses = stmt
             .query_map(params![self.id, now], |r| {
+                let id = r.get(0)?;
+                let finished: bool = r.get(3)?;
                 let elapsed = (now - r.get::<_, i64>(4)?).max(0);
                 let stage: String = r.get(5)?;
                 let operations: i64 = r.get(6)?;
                 let issue: Option<String> = r.get(7)?;
+                let working = issue.is_none() || r.get::<_, String>(8)? == "agent:working";
                 let time = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
                 let mut text = match issue {
-                    Some(title) if r.get::<_, String>(8)? == "agent:working" => {
+                    Some(title) if working => {
                         format!("{title}\n{stage} · 已处理 {operations} 项操作 · {time}")
                     }
                     Some(title) => format!("{title}\n{time}"),
-                    None => {
-                        let mut text =
-                            format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作");
-                        if self.service.cfg.supervisor.native_codex {
-                            let children: i64 = r.get(10)?;
-                            text.push_str(&format!(
-                                "\n本轮已启动 Agent {} 个（主 1 · 子 {children}）",
-                                1 + children
-                            ));
-                        }
-                        text
-                    }
+                    None => format!("Codex 运行中 · {time}\n{stage} · 已处理 {operations} 项操作"),
                 };
+                if working && !finished && self.service.cfg.supervisor.native_codex {
+                    let thread: Option<String> = r.get(10)?;
+                    append_sessions(&db, id, thread.as_deref(), &mut text)?;
+                }
                 if let Some(body) = r.get::<_, Option<String>>(9)? {
                     text.push_str("\n\n");
                     text.push_str(&body);
                 }
                 Ok(Status {
-                    id: r.get(0)?,
+                    id,
                     owner: r.get(1)?,
                     message: r.get(2)?,
-                    finished: r.get(3)?,
+                    finished,
                     text,
                 })
             })?

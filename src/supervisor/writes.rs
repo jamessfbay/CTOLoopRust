@@ -16,6 +16,10 @@ pub(super) struct Writes {
 }
 
 impl Writes {
+    pub fn has_grants(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     pub fn new(s: &Service) -> Self {
         Self {
             state: s.db.path.clone(),

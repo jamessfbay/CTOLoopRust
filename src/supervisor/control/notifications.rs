@@ -30,6 +30,80 @@ fn progress_id(tx: &Transaction<'_>, bot: i64, owner: i64, issue: i64) -> Result
     ).optional()?)
 }
 
+fn store_progress(
+    tx: &Transaction<'_>,
+    bot: i64,
+    owner: i64,
+    issue: i64,
+    existing: Option<i64>,
+    stage: &str,
+    title: &str,
+) -> Result<i64> {
+    let id = match existing {
+        Some(id) => {
+            tx.execute(
+                "UPDATE supervisor_progress SET stage=?,next_at=0 WHERE id=?",
+                params![stage_name(stage), id],
+            )?;
+            id
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO supervisor_progress(bot,owner,stage,next_at) VALUES(?,?,?,0)",
+                params![bot, owner, stage_name(stage)],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
+    tx.execute(
+        "INSERT INTO supervisor_issue_progress(progress_id,issue,title,stage,expires_at)
+         VALUES(?,?,?,?,CASE WHEN ? THEN unixepoch()+60 END)
+         ON CONFLICT(progress_id) DO UPDATE SET title=excluded.title,stage=excluded.stage,expires_at=excluded.expires_at",
+        params![id, issue, title, stage, matches!(stage, "" | "agent:paused")],
+    )?;
+    Ok(id)
+}
+
+// A native worker can start before the shared GitHub poller projects agent:working.
+pub(in crate::supervisor) fn begin_native_progress(
+    db: &mut Connection,
+    bot: i64,
+    owner: i64,
+    issue: i64,
+) -> Result<i64> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let running: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM missions WHERE bot=? AND owner=? AND issue=? AND state='running')",
+        params![bot, owner, issue],
+        |r| r.get(0),
+    )?;
+    ensure!(running, "Issue turn is no longer running");
+    let progress = progress_id(&tx, bot, owner, issue)?;
+    let mut title = format!("PERFIT-DEV #{issue} · 执行中");
+    if let Some(id) = progress {
+        let previous: String = tx.query_row(
+            "SELECT title FROM supervisor_issue_progress WHERE progress_id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        if let Some((_, issue_title)) = previous.split_once('\n') {
+            title.push('\n');
+            title.push_str(issue_title);
+        }
+    }
+    let id = store_progress(&tx, bot, owner, issue, progress, "agent:working", &title)?;
+    tx.execute(
+        "UPDATE supervisor_progress SET started=unixepoch(),operations=0 WHERE id=?",
+        [id],
+    )?;
+    tx.execute(
+        "DELETE FROM supervisor_started_agents WHERE progress_id=?",
+        [id],
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
 pub(super) fn observe(
     tx: &Transaction<'_>,
     bot: i64,
@@ -94,32 +168,19 @@ pub(super) fn observe(
     let title = clip(&title.split_whitespace().collect::<Vec<_>>().join(" "), 120);
     let progress = progress_id(tx, bot, owner, n)?;
     if state == "open" && matches!(stage, "" | "agent:ready" | "agent:working" | "agent:paused") {
-        let id = match progress {
-            Some(id) => {
-                tx.execute(
-                    "UPDATE supervisor_progress SET stage=?,next_at=0 WHERE id=?",
-                    params![stage_name(stage), id],
-                )?;
-                id
-            }
-            None => {
-                tx.execute(
-                    "INSERT INTO supervisor_progress(bot,owner,stage,next_at) VALUES(?,?,?,0)",
-                    params![bot, owner, stage_name(stage)],
-                )?;
-                tx.last_insert_rowid()
-            }
-        };
         let label = match stage {
             "" => event,
             "agent:paused" => "已暂停 · 在 Issue 评论 /resume 恢复",
             _ => stage_name(stage),
         };
-        tx.execute(
-            "INSERT INTO supervisor_issue_progress(progress_id,issue,title,stage,expires_at)
-             VALUES(?,?,?,?,CASE WHEN ? THEN unixepoch()+60 END)
-             ON CONFLICT(progress_id) DO UPDATE SET title=excluded.title,stage=excluded.stage,expires_at=excluded.expires_at",
-            params![id,n,format!("PERFIT-DEV #{n} · {label}\n{title}"),stage,matches!(stage, "" | "agent:paused")]
+        store_progress(
+            tx,
+            bot,
+            owner,
+            n,
+            progress,
+            stage,
+            &format!("PERFIT-DEV #{n} · {label}\n{title}"),
         )?;
         return Ok(());
     }
@@ -206,6 +267,52 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_start_keeps_agents_when_the_issue_feed_catches_up() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        db.execute(
+            "INSERT INTO missions(bot,owner,issue,goal,state,target,updated,creation_key)
+             VALUES(1,2,21,'fix','running',1,'','test')",
+            [],
+        )?;
+        let progress = begin_native_progress(&mut db, 1, 2, 21)?;
+        db.execute(
+            "INSERT INTO supervisor_started_agents(progress_id,thread,role,repository)
+             VALUES(?,'project-thread','project','org/repo')",
+            [progress],
+        )?;
+        let tx = db.transaction()?;
+        observe(
+            &tx,
+            1,
+            2,
+            &serde_json::json!({
+                "number":21, "state":"open", "title":"Fix the task",
+                "html_url":format!("https://github.com/{REPOSITORY}/issues/21")
+            }),
+            true,
+        )?;
+        assert_eq!(progress_id(&tx, 1, 2, 21)?, Some(progress));
+        assert_eq!(
+            tx.query_row(
+                "SELECT count(*) FROM supervisor_started_agents WHERE progress_id=?",
+                [progress],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert_eq!(
+            tx.query_row(
+                "SELECT title FROM supervisor_issue_progress WHERE progress_id=?",
+                [progress],
+                |r| r.get::<_, String>(0)
+            )?,
+            "PERFIT-DEV #21 · 执行中\nFix the task"
+        );
+        Ok(())
+    }
 
     #[test]
     fn retry_while_blocked_result_is_pending_does_not_reuse_its_message() -> Result<()> {

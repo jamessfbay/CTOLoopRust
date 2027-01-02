@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Offline App Server with explicit Main, Project and Worker expectations."""
+import json
+import subprocess
+import sys
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+if sys.argv[1:] == ["login", "status"]:
+    sys.exit(0)
+
+def log_failure(kind, value, tb):
+    with (Path.home() / "codex-fixture-error").open("a") as log:
+        traceback.print_exception(kind, value, tb, file=log)
+
+
+sys.excepthook = log_failure
+
+
+def receive():
+    return json.loads(sys.stdin.readline())
+
+
+def send(**values):
+    print(json.dumps(values), flush=True)
+
+
+def option(prefix):
+    return next(v[len(prefix):] for v in sys.argv if v.startswith(prefix))
+
+
+def delegate(name, args):
+    if role == "project":
+        broker = settings["config"]["mcp_servers"]["ctoloop_delegation"]
+        program, command = broker["command"], broker["args"]
+    else:
+        program = json.loads(option("mcp_servers.ctoloop_delegation.command="))
+        command = json.loads(option("mcp_servers.ctoloop_delegation.args="))
+    requests = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        {"id": 2, "method": "tools/list"},
+        {"id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}},
+    ]
+    stdout = subprocess.run([program, *command], check=True, capture_output=True, text=True,
+                            timeout=12, input="\n".join(map(json.dumps, requests)) + "\n").stdout
+    _, listing, reply = map(json.loads, stdout.splitlines())
+    assert [tool["name"] for tool in listing["result"]["tools"]] == [name]
+    result = reply["result"]
+    text = result["content"][0]["text"]
+    return (False, text) if result["isError"] else (True, json.loads(text))
+
+
+assert "app-server" in sys.argv
+assert receive()["method"] == "initialize"
+send(id=1, result={})
+assert receive()["method"] == "initialized"
+request = receive()
+if request["method"] == "config/read":
+    send(id=request["id"], result={"config": {
+        "mcp_servers":{"fixture_profile_server":{"command":"unused"}},
+        "plugins":{"fixture_plugin":{"enabled":True}},
+    }})
+    request = receive()
+settings = request["params"]
+instruction = settings["developerInstructions"]
+cwd = Path(settings["cwd"])
+assert Path.cwd() == cwd
+ephemeral = settings.get("ephemeral", False)
+root = Path.home()
+if "persistent Main" in instruction:
+    role = "main"
+    assert not ephemeral
+    if (root / "resume-main").exists():
+        assert request["method"] == "thread/resume"
+        assert settings["threadId"] == (root / "resume-main").read_text()
+else:
+    role = "project" if "You are the read-only project coordinator" in instruction else "worker"
+    assert ephemeral and request["method"] == "thread/start"
+    assert "features.multi_agent_v2=false" in sys.argv
+    assert "features.apps=false" in sys.argv
+    assert settings["config"]["mcp_servers"]["fixture_profile_server"]["enabled"] is False
+    assert settings["config"]["plugins"]["fixture_plugin"]["enabled"] is False
+
+thread = settings.get("threadId", str(uuid.uuid4()))
+send(id=2, result={"thread": {"id": thread, "ephemeral": ephemeral},
+                   "sandbox": {"type": "readOnly", "networkAccess": False},
+                   "approvalPolicy": "on-request", "approvalsReviewer": "user"})
+request = receive()
+task = request["params"]["input"][0]["text"]
+assert request["method"] == "turn/start"
+send(id=3, result={"turn": {"id": "round"}})
+bound = {"threadId": thread, "turnId": "round"}
+
+def interrupted():
+    request = receive()
+    assert request["method"] == "turn/interrupt" and request["params"] == bound
+    (root / f"interrupted-{role}-{cwd.name}").touch()
+    sys.exit()
+
+if role == "main":
+    assert not delegate("run_projects", {"projects": [{"repository": "elsewhere", "objective": "deny"}]})[0]
+    projects = [{"repository": f"org/{repo}", "objective": f"Update {repo}"} for repo in ("repo", "second")]
+    assert not delegate("run_projects", {"projects": [projects[0], projects[0]]})[0]
+    ok, result = delegate("run_projects", {"projects": projects})
+    if (root / "cancel-running").exists():
+        interrupted()
+    assert ok and len(result["projects"]) == 2
+    assert all(p["result"]["returned"] for p in result["projects"]), result
+    assert not delegate("run_projects", {"projects": [projects[0]]})[0]
+    send(id=6, method="item/permissions/requestApproval",
+         params=dict(bound, permissions={"fileSystem": {"write": [str(cwd)]}}))
+    assert receive()["result"]["permissions"] == {}
+    answer = "Main merged " + ", ".join(p["result"]["report"] for p in result["projects"])
+elif role == "project":
+    assert task == f"Update {cwd.name}"
+    (root / f"project-start-{cwd.name}").touch()
+    tasks = [f"{cwd.name}:1", f"{cwd.name}:2"]
+    ok, result = delegate("run_workers", {"tasks": tasks})
+    if (root / "cancel-running").exists():
+        interrupted()
+    assert ok and result["not_started"] == 0
+    assert all(w["result"]["returned"] for w in result["workers"]), result
+    assert not delegate("run_workers", {"tasks": tasks})[0]
+    answer = f"{cwd.name} collected " + "/".join(w["result"]["report"] for w in result["workers"])
+else:
+    assert not any(v.startswith("mcp_servers.ctoloop_delegation.") for v in sys.argv)
+    assert "ctoloop_delegation" not in settings["config"]["mcp_servers"]
+    key, index = task.split(":")
+    assert key == cwd.name
+    for _ in range(160):
+        if (root / "project-start-repo").exists() and (root / "project-start-second").exists():
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("Project sessions did not run in parallel")
+    if index == "2":
+        assert (cwd / "worker-1").read_text() == "1"
+    other = root / ("second" if key == "repo" else "repo")
+    send(id=4, method="item/permissions/requestApproval",
+         params=dict(bound, permissions={"fileSystem": {"write": [str(other.resolve())]}}))
+    assert receive()["result"]["permissions"] == {}
+    profile = {"fileSystem": {"write": [str(cwd)]}}
+    send(id=5, method="item/permissions/requestApproval", params=dict(bound, permissions=profile))
+    assert receive()["result"]["permissions"] == profile
+    if (root / "cancel-running").exists():
+        (root / f"running-worker-{key}").touch()
+        interrupted()
+    (cwd / f"worker-{index}").write_text(index)
+    answer = index
+
+send(method="item/completed", params=dict(bound, item={"type": "agentMessage", "phase": "final_answer", "text": answer}))
+send(method="turn/completed", params={"threadId": thread, "turn": {"id": "round", "status": "completed"}})
+# The supervisor closes stdin as soon as the final turn is collected.
+assert not sys.stdin.readline()
+(root / f"closed-{thread}").write_text(role)

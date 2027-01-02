@@ -146,6 +146,8 @@ enum Action {
     /// Internal stdio tool for a single authenticated Codex turn.
     #[command(hide = true)]
     MasterReleaseTool { nonce: String },
+    #[command(hide = true)]
+    NativeDelegationTool { directory: PathBuf, tool: String },
     /// Run the private issue supervisor separately from Telegram long polling.
     Supervise {
         /// Run at most one queued round, then exit.
@@ -264,6 +266,9 @@ fn handle_stop_signals() {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
+    if let Action::NativeDelegationTool { directory, tool } = &args.command {
+        return ctoloop_rust::supervisor::serve_delegation_tool(directory, tool);
+    }
     let s = Service::new(&args.config)?;
     if args.verbose {
         eprintln!(
@@ -345,6 +350,7 @@ fn main() -> Result<()> {
             selection,
         } => ctoloop_rust::auth::login(&s.cfg, list, force, selection)?,
         Action::MasterReleaseTool { nonce } => ctoloop_rust::supervisor::serve_tool(&s, &nonce)?,
+        Action::NativeDelegationTool { .. } => unreachable!(),
         Action::Supervise { once, check } => {
             handle_stop_signals();
             if check {

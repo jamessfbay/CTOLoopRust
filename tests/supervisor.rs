@@ -1319,6 +1319,182 @@ fn interrupted_direct_turn_cleans_up_its_status_after_restart() -> Result<()> {
 }
 
 #[test]
+fn native_main_delegates_to_project_sessions_and_scoped_workers() -> Result<()> {
+    for (issue, cancel) in [(false, false), (true, false), (false, true)] {
+        let f = Fixture::new()?;
+        run(
+            f.command("git")?
+                .args(["clone", "--quiet", "repo", "second"]),
+            "",
+            10,
+        )?
+        .checked()?;
+        let settings = if issue {
+            "\ngithub_intake = true\ngithub_status = true"
+        } else {
+            ""
+        };
+        let config = CONFIG.replace(
+            "enabled = true",
+            &format!(
+                "enabled = true\ndirect_master = true\nnative_codex = true\ndirect_write_all_repositories = true{settings}"
+            ),
+        );
+        fs::write(
+            f.at("config.toml"),
+            format!(
+                r#"{config}
+[[repositories]]
+repository = "org/second"
+path = "second"
+worktree_root = "work2"
+[[repositories.validation]]
+name = "tests"
+argv = ["check","tests"]
+"#
+            ),
+        )?;
+        fs::write(f.at("bin/codex"), include_str!("fixtures/codex-delegation"))?;
+        if issue {
+            fs::write(
+                f.at("issue"),
+                json!({"state":"open","title":"[task] Update both projects","body":"Update the two projects"}).to_string(),
+            )?;
+            fs::write(f.at("comments"), "")?;
+        } else {
+            fs::write(
+                f.at("telegram-inbox"),
+                json!([{"update_id":1,"message":{
+                    "message_id":1,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"Update both projects"
+                }}])
+                .to_string(),
+            )?;
+        }
+        f.once("telegram")?;
+        let db = Connection::open(f.at("state/runs.sqlite3"))?;
+        let existing = "01930000-0000-7000-8000-000000000501";
+        if !issue {
+            fs::write(f.at("resume-main"), existing)?;
+            db.execute(
+                "INSERT INTO supervisor_chats(bot,owner,thread) VALUES(901,111,?)",
+                [existing],
+            )?;
+        }
+        if cancel {
+            fs::write(f.at("cancel-running"), "")?;
+            std::thread::scope(|scope| -> Result<()> {
+                let supervisor = scope.spawn(|| f.once("supervise"));
+                for _ in 0..140 {
+                    if f.at("running-worker-repo").exists()
+                        && f.at("running-worker-second").exists()
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                assert!(f.at("running-worker-repo").exists());
+                assert!(f.at("running-worker-second").exists());
+                db.execute(
+                    "UPDATE supervisor_progress SET next_at=0 WHERE final_notice IS NULL",
+                    [],
+                )?;
+                f.once("telegram")?;
+                let statuses = f.messages()?;
+                let status = statuses.last().unwrap();
+                assert!(status.contains("本轮已启动 Agent 5 个"));
+                assert!(status.contains("主 Session …00000501 · Agent 1 个（Main 1 · 顾问 0）"));
+                for name in ["org/repo", "org/second"] {
+                    let project = status
+                        .lines()
+                        .find(|line| line.starts_with(&format!("项目子 Session {name} …")))
+                        .expect("project session with an ID");
+                    assert!(project.ends_with("Agent 2 个（项目 1 · Worker 1）"));
+                }
+                assert_eq!(status.matches("Worker 子 Session …").count(), 2);
+                fs::write(
+                    f.at("telegram-inbox"),
+                    json!([{"update_id":2,"message":{
+                        "message_id":2,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"/close main"
+                    }}])
+                    .to_string(),
+                )?;
+                f.once("telegram")?;
+                supervisor.join().unwrap()
+            })?;
+            f.once("telegram")?;
+            assert!(
+                !f.at("codex-fixture-error").exists(),
+                "{}",
+                fs::read_to_string(f.at("codex-fixture-error")).unwrap_or_default()
+            );
+            for repo in ["repo", "second"] {
+                assert!(f.at(&format!("interrupted-worker-{repo}")).exists());
+                assert!(f.at(&format!("interrupted-project-{repo}")).exists());
+                assert!(!f.at(&format!("{repo}/worker-2")).exists());
+            }
+            assert!(f.at("interrupted-main-repo").exists());
+            assert!(f.messages()?.last().unwrap().contains("本轮已停止"));
+            continue;
+        }
+        let output = run(
+            f.command(env!("CARGO_BIN_EXE_ctoloop"))?
+                .args(["--config", "config.toml", "supervise", "--once"])
+                .env("CTOLOOP_CONTROL_GITHUB_TOKEN", "fixture-control"),
+            "",
+            30,
+        )?;
+        assert_eq!(output.code, 0, "{}", output.err);
+        assert!(
+            !f.at("codex-fixture-error").exists(),
+            "{}",
+            fs::read_to_string(f.at("codex-fixture-error")).unwrap_or_default()
+        );
+        for repo in ["repo", "second"] {
+            for worker in ["1", "2"] {
+                assert_eq!(
+                    fs::read_to_string(f.at(&format!("{repo}/worker-{worker}")))
+                        .unwrap_or_else(|e| panic!("{repo} worker {worker}: {e}\n{}", output.err)),
+                    worker
+                );
+            }
+        }
+        let mut closed = Vec::new();
+        for entry in fs::read_dir(f.0.path())? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("closed-") {
+                closed.push(fs::read_to_string(entry.path())?);
+            }
+        }
+        closed.sort();
+        assert_eq!(
+            closed,
+            ["main", "project", "project", "worker", "worker", "worker", "worker"]
+        );
+        let expected = "Main merged repo collected 1/2, second collected 1/2";
+        if issue {
+            let report: String =
+                db.query_row("SELECT last FROM missions WHERE issue=52", [], |r| r.get(0))?;
+            assert!(report.contains(expected), "{report}");
+        } else {
+            assert_eq!(
+                db.query_row("SELECT thread FROM supervisor_chats", [], |r| r
+                    .get::<_, String>(0))?,
+                existing
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM supervisor_started_agents", [], |r| {
+                    r.get::<_, i64>(0)
+                })?,
+                6
+            );
+            f.once("telegram")?;
+            assert_eq!(f.messages()?.last().unwrap(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_main_progress_counts_started_agents_once() -> Result<()> {
     let f = Fixture::new()?;
     fs::write(
@@ -1339,6 +1515,14 @@ fn native_main_progress_counts_started_agents_once() -> Result<()> {
     )?;
     f.once("telegram")?;
     let db = Connection::open(f.at("state/runs.sqlite3"))?;
+    // Exercise startup against a state database created before per-session roles.
+    db.execute_batch(
+        "DROP TABLE supervisor_started_agents;
+         CREATE TABLE supervisor_started_agents (
+            progress_id INTEGER NOT NULL REFERENCES supervisor_progress(id) ON DELETE CASCADE,
+            thread TEXT NOT NULL, PRIMARY KEY(progress_id,thread)
+         );",
+    )?;
     let show = |stage: &str| -> Result<()> {
         for _ in 0..100 {
             if db.execute(
@@ -1356,18 +1540,18 @@ fn native_main_progress_counts_started_agents_once() -> Result<()> {
         let worker = scope.spawn(|| f.once("supervise"));
         show("处理请求")?;
         let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
-        assert!(first["text"]
-            .as_str()
-            .unwrap()
-            .contains("Agent 1 个（主 1 · 子 0）"));
+        let first = first["text"].as_str().unwrap();
+        assert!(first.contains("本轮已启动 Agent 1 个"));
+        assert!(first.contains("主 Session …00000008 · Agent 1 个（Main 1 · 顾问 0）"));
+        assert!(first.contains("项目子 Session 尚未启动 · Agent 0 个"));
         fs::write(f.at("spawn-agents"), "")?;
         show("查看工作树状态")?;
         let edited: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-edited"))?)?;
         assert_eq!(edited["message_id"], 707);
-        assert!(edited["text"]
-            .as_str()
-            .unwrap()
-            .contains("Agent 3 个（主 1 · 子 2）"));
+        let edited = edited["text"].as_str().unwrap();
+        assert!(edited.contains("本轮已启动 Agent 3 个"));
+        assert!(edited.contains("主 Session …00000008 · Agent 3 个（Main 1 · 顾问 2）"));
+        assert!(edited.contains("顾问子 Session …00000101、…00000102（各 1 个 Agent）"));
         fs::write(f.at("finish"), "")?;
         worker.join().unwrap()
     })?;

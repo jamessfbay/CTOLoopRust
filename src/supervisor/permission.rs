@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy)]
 pub(super) struct Recipient {
     pub bot: i64,
     pub owner: i64,
