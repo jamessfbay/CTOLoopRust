@@ -32,12 +32,8 @@ def option(prefix):
 
 
 def delegate(name, args):
-    if role == "project":
-        broker = settings["config"]["mcp_servers"]["ctoloop_delegation"]
-        program, command = broker["command"], broker["args"]
-    else:
-        program = json.loads(option("mcp_servers.ctoloop_delegation.command="))
-        command = json.loads(option("mcp_servers.ctoloop_delegation.args="))
+    program = json.loads(option("mcp_servers.ctoloop_delegation.command="))
+    command = json.loads(option("mcp_servers.ctoloop_delegation.args="))
     requests = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
         {"id": 2, "method": "tools/list"},
@@ -76,17 +72,29 @@ if "persistent Main" in instruction:
         assert request["method"] == "thread/resume"
         assert settings["threadId"] == (root / "resume-main").read_text()
 else:
-    role = "project" if "You are the read-only project coordinator" in instruction else "worker"
+    role = "project"
+    assert "native spawn_agent" in instruction and "at least one sub-agent" in instruction
+    assert "whether to delegate" not in instruction
     assert ephemeral and request["method"] == "thread/start"
-    assert "features.multi_agent_v2=false" in sys.argv
+    assert "features.multi_agent_v2=true" in sys.argv
+    assert "features.request_permissions_tool=false" in sys.argv
     assert "features.apps=false" in sys.argv
     assert settings["config"]["mcp_servers"]["fixture_profile_server"]["enabled"] is False
     assert settings["config"]["plugins"]["fixture_plugin"]["enabled"] is False
+    assert "ctoloop_delegation" not in settings["config"]["mcp_servers"]
+    assert not any(v.startswith("mcp_servers.ctoloop_delegation.") for v in sys.argv)
+    assert settings["config"]["agents"]["max_threads"] == 6
+    assert settings["config"]["agents"]["max_depth"] == 1
+    assert settings["approvalPolicy"] == "never"
+    assert settings["sandbox"] == "workspace-write"
 
 thread = settings.get("threadId", str(uuid.uuid4()))
-send(id=2, result={"thread": {"id": thread, "ephemeral": ephemeral},
-                   "sandbox": {"type": "readOnly", "networkAccess": False},
-                   "approvalPolicy": "on-request", "approvalsReviewer": "user"})
+sandbox = {"type": "readOnly", "networkAccess": False}
+if role == "project":
+    sandbox.update(type="workspaceWrite", writableRoots=[], excludeTmpdirEnvVar=True, excludeSlashTmp=True)
+send(id=2, result={"thread": {"id": thread, "ephemeral": ephemeral}, "cwd": str(cwd),
+                   "sandbox": sandbox,
+                   "approvalPolicy": settings["approvalPolicy"], "approvalsReviewer": "user"})
 request = receive()
 task = request["params"]["input"][0]["text"]
 assert request["method"] == "turn/start"
@@ -113,42 +121,41 @@ if role == "main":
          params=dict(bound, permissions={"fileSystem": {"write": [str(cwd)]}}))
     assert receive()["result"]["permissions"] == {}
     answer = "Main merged " + ", ".join(p["result"]["report"] for p in result["projects"])
-elif role == "project":
+else:
     assert task == f"Update {cwd.name}"
     (root / f"project-start-{cwd.name}").touch()
-    tasks = [f"{cwd.name}:1", f"{cwd.name}:2"]
-    ok, result = delegate("run_workers", {"tasks": tasks})
-    if (root / "cancel-running").exists():
-        interrupted()
-    assert ok and result["not_started"] == 0
-    assert all(w["result"]["returned"] for w in result["workers"]), result
-    assert not delegate("run_workers", {"tasks": tasks})[0]
-    answer = f"{cwd.name} collected " + "/".join(w["result"]["report"] for w in result["workers"])
-else:
-    assert not any(v.startswith("mcp_servers.ctoloop_delegation.") for v in sys.argv)
-    assert "ctoloop_delegation" not in settings["config"]["mcp_servers"]
-    key, index = task.split(":")
-    assert key == cwd.name
     for _ in range(160):
         if (root / "project-start-repo").exists() and (root / "project-start-second").exists():
             break
         time.sleep(.05)
     else:
         raise AssertionError("Project sessions did not run in parallel")
-    if index == "2":
-        assert (cwd / "worker-1").read_text() == "1"
-    other = root / ("second" if key == "repo" else "repo")
-    send(id=4, method="item/permissions/requestApproval",
-         params=dict(bound, permissions={"fileSystem": {"write": [str(other.resolve())]}}))
+
+    # Native actors are reported by the project's App Server. No additional CLI is launched.
+    reports = []
+    for index in range(1, 3):
+        child = str(uuid.uuid4())
+        activity = {"type":"subAgentActivity", "kind":"started", "id":f"agent-{index}", "agentThreadId":child}
+        send(method="thread/started", params={"thread": {"id":child, "parentThreadId":thread}})
+        send(method="thread/started", params={"thread": {"id":str(uuid.uuid4()), "parentThreadId":child}})
+        if cwd.name == "repo":
+            send(method="item/started", params=dict(bound, item=activity))
+            send(method="item/completed", params=dict(bound, item=activity))
+        send(method="item/completed", params={"threadId":child, "turnId":"round",
+             "item":{"type":"agentMessage", "phase":"final_answer", "text":"child must not finish project"}})
+        send(method="turn/completed", params={"threadId":child, "turn":{"id":"round","status":"completed"}})
+        if cwd.name == "repo":
+            send(method="item/completed", params=dict(bound, item=activity))
+        else:
+            send(method="thread/status/changed", params={"threadId":child, "status":{"type":"active"}})
+        if (root / "cancel-running").exists():
+            (root / f"running-worker-{cwd.name}").touch()
+            interrupted()
+        reports.append(str(index))
+    send(id=5, method="item/permissions/requestApproval",
+         params=dict(bound, permissions={"fileSystem":{"write":[str(root)]}}))
     assert receive()["result"]["permissions"] == {}
-    profile = {"fileSystem": {"write": [str(cwd)]}}
-    send(id=5, method="item/permissions/requestApproval", params=dict(bound, permissions=profile))
-    assert receive()["result"]["permissions"] == profile
-    if (root / "cancel-running").exists():
-        (root / f"running-worker-{key}").touch()
-        interrupted()
-    (cwd / f"worker-{index}").write_text(index)
-    answer = index
+    answer = f"{cwd.name} collected " + "/".join(reports)
 
 send(method="item/completed", params=dict(bound, item={"type": "agentMessage", "phase": "final_answer", "text": answer}))
 send(method="turn/completed", params={"threadId": thread, "turn": {"id": "round", "status": "completed"}})

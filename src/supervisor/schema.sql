@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS supervisor_started_agents (
     thread TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'unknown' CHECK(role IN ('unknown','advisor','project','worker')),
     repository TEXT,
+    active INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (progress_id, thread)
 );
 CREATE TRIGGER IF NOT EXISTS clear_finished_commentary

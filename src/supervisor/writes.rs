@@ -1,5 +1,5 @@
-//! One lease per checkout. A native thread starts read-only; its writable
-//! roots are granted only after obtaining leases, retained until process exit.
+//! One lease per checkout. Main acquires leases for direct write grants; native
+//! project sessions acquire a lease before starting with a writable sandbox.
 use super::Service;
 use anyhow::{ensure, Result};
 use serde_json::Value;

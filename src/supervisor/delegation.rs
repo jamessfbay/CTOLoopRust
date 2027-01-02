@@ -11,52 +11,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy)]
-pub(super) enum Tool {
-    Projects,
-    Workers,
-}
+const TOOL: &str = "run_projects";
 
-impl Tool {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Projects => "run_projects",
-            Self::Workers => "run_workers",
-        }
-    }
-
-    fn definition(self) -> Value {
-        let (key, description, item) = match self {
-            Self::Projects => (
-                "projects",
-                "Run one independent session per configured repository. Submit independent projects in one call for parallel execution. Returns each project's handoff after its workers finish.",
-                json!({"type":"object","additionalProperties":false,"required":["repository","objective"],
-                    "properties":{"repository":{"type":"string"},"objective":{"type":"string"}}}),
-            ),
-            Self::Workers => (
-                "tasks",
-                "Run a list of ordered implementation or investigation tasks in fresh workers assigned only to this project. Waits for their handoffs.",
-                json!({"type":"string"}),
-            ),
-        };
-        json!({"name":self.name(),"description":description,
-            "inputSchema":{"type":"object","additionalProperties":false,"required":[key],
-                "properties":{(key):{"type":"array","minItems":1,"items":item}}}})
-    }
+fn tool_definition() -> Value {
+    json!({
+        "name":TOOL,
+        "description":"Open one Codex CLI session per configured repository. Submit independent projects together for parallel execution. Each project session owns its native sub-agents and returns a single handoff.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["projects"],"properties":{
+            "projects":{"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,"required":["repository","objective"],
+                "properties":{"repository":{"type":"string"},"objective":{"type":"string"}}
+            }}
+        }}
+    })
 }
 
 pub(super) struct Broker {
     directory: tempfile::TempDir,
-    tool: Tool,
 }
 
 impl Broker {
-    pub fn new(tool: Tool) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let directory = tempfile::Builder::new()
             .prefix("ctoloop-delegation-")
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
-        Ok(Self { directory, tool })
+        Ok(Self { directory })
     }
 
     pub fn configure(&self, cmd: &mut Command) -> Result<()> {
@@ -72,19 +52,19 @@ impl Broker {
             "-c",
             &format!(
                 "mcp_servers.ctoloop_delegation.tools.{}.approval_mode=\"approve\"",
-                self.tool.name()
+                TOOL
             ),
         ]);
         Ok(())
     }
 
-    pub fn config(&self) -> Result<Value> {
+    fn config(&self) -> Result<Value> {
         Ok(json!({
             "command": std::env::current_exe()?,
-            "args": ["native-delegation-tool", self.directory.path(), self.tool.name()],
+            "args": ["native-delegation-tool", self.directory.path(), TOOL],
             "tool_timeout_sec": 86400,
-            "enabled_tools": [self.tool.name()],
-            "tools": {(self.tool.name()): {"approval_mode":"approve"}},
+            "enabled_tools": [TOOL],
+            "tools": {(TOOL): {"approval_mode":"approve"}},
         }))
     }
 
@@ -161,11 +141,7 @@ fn call(directory: &Path, arguments: &Value) -> Result<Value> {
 }
 
 pub fn serve(directory: &Path, tool: &str) -> Result<()> {
-    let tool = match tool {
-        "run_projects" => Tool::Projects,
-        "run_workers" => Tool::Workers,
-        _ => anyhow::bail!("unknown delegation tool"),
-    };
+    ensure!(tool == TOOL, "unknown delegation tool");
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     while let Some(req) = read(&mut input)? {
@@ -174,8 +150,8 @@ pub fn serve(directory: &Path, tool: &str) -> Result<()> {
             Some("initialize") => json!({"protocolVersion":req["params"]["protocolVersion"],
                 "capabilities":{"tools":{}},"serverInfo":{"name":"ctoloop-delegation","version":env!("CARGO_PKG_VERSION")}}),
             Some("ping") => json!({}),
-            Some("tools/list") => json!({"tools":[tool.definition()]}),
-            Some("tools/call") if req["params"]["name"] == tool.name() =>
+            Some("tools/list") => json!({"tools":[tool_definition()]}),
+            Some("tools/call") if req["params"]["name"] == TOOL =>
                 call(directory, &req["params"]["arguments"]).unwrap_or_else(|_| {
                     json!({"isError":true,"content":[{"type":"text","text":"Delegation session unavailable"}]})
                 }),

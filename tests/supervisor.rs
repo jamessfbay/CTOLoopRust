@@ -1319,7 +1319,7 @@ fn interrupted_direct_turn_cleans_up_its_status_after_restart() -> Result<()> {
 }
 
 #[test]
-fn native_main_delegates_to_project_sessions_and_scoped_workers() -> Result<()> {
+fn native_main_delegates_to_cli_projects_with_native_subagents() -> Result<()> {
     for (issue, cancel) in [(false, false), (true, false), (false, true)] {
         let f = Fixture::new()?;
         run(
@@ -1401,20 +1401,36 @@ argv = ["check","tests"]
                 f.once("telegram")?;
                 let statuses = f.messages()?;
                 let status = statuses.last().unwrap();
-                assert!(status.contains("本轮已启动 Agent 5 个"));
-                assert!(status.contains("主 Session …00000501 · Agent 1 个（Main 1 · 顾问 0）"));
-                for name in ["org/repo", "org/second"] {
-                    let project = status
+                assert!(status.contains("本轮已启动 Agent 5 个 · 其中 Sub Agent 2 个"));
+                assert!(status.contains(
+                    "主 Session …00000501 · Agent 1 个\n  顾问 Sub Agent 已启动 0 · 执行中 0"
+                ));
+                for (name, active) in [("org/repo", 0), ("org/second", 1)] {
+                    let mut project = status
                         .lines()
-                        .find(|line| line.starts_with(&format!("项目子 Session {name} …")))
-                        .expect("project session with an ID");
-                    assert!(project.ends_with("Agent 2 个（项目 1 · Worker 1）"));
+                        .skip_while(|line| !line.starts_with(&format!("项目子 Session {name} …")));
+                    assert!(project.next().unwrap().ends_with("Agent 2 个"));
+                    assert_eq!(
+                        project.next().unwrap(),
+                        format!("  Worker Sub Agent 已启动 1 · 执行中 {active}")
+                    );
+                    assert!(project.next().unwrap().starts_with("  …"));
                 }
-                assert_eq!(status.matches("Worker 子 Session …").count(), 2);
                 fs::write(
                     f.at("telegram-inbox"),
                     json!([{"update_id":2,"message":{
-                        "message_id":2,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"/close main"
+                        "message_id":2,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"/sessions"
+                    }}])
+                    .to_string(),
+                )?;
+                f.once("telegram")?;
+                let summary = f.messages()?.pop().unwrap();
+                assert!(summary.contains("Telegram Main"));
+                assert!(summary.contains(status.split_once("本轮已启动").unwrap().1));
+                fs::write(
+                    f.at("telegram-inbox"),
+                    json!([{"update_id":3,"message":{
+                        "message_id":3,"from":{"id":111},"chat":{"id":111,"type":"private"},"text":"/close main"
                     }}])
                     .to_string(),
                 )?;
@@ -1428,9 +1444,7 @@ argv = ["check","tests"]
                 fs::read_to_string(f.at("codex-fixture-error")).unwrap_or_default()
             );
             for repo in ["repo", "second"] {
-                assert!(f.at(&format!("interrupted-worker-{repo}")).exists());
                 assert!(f.at(&format!("interrupted-project-{repo}")).exists());
-                assert!(!f.at(&format!("{repo}/worker-2")).exists());
             }
             assert!(f.at("interrupted-main-repo").exists());
             assert!(f.messages()?.last().unwrap().contains("本轮已停止"));
@@ -1449,15 +1463,6 @@ argv = ["check","tests"]
             "{}",
             fs::read_to_string(f.at("codex-fixture-error")).unwrap_or_default()
         );
-        for repo in ["repo", "second"] {
-            for worker in ["1", "2"] {
-                assert_eq!(
-                    fs::read_to_string(f.at(&format!("{repo}/worker-{worker}")))
-                        .unwrap_or_else(|e| panic!("{repo} worker {worker}: {e}\n{}", output.err)),
-                    worker
-                );
-            }
-        }
         let mut closed = Vec::new();
         for entry in fs::read_dir(f.0.path())? {
             let entry = entry?;
@@ -1466,10 +1471,7 @@ argv = ["check","tests"]
             }
         }
         closed.sort();
-        assert_eq!(
-            closed,
-            ["main", "project", "project", "worker", "worker", "worker", "worker"]
-        );
+        assert_eq!(closed, ["main", "project", "project"], "{}", output.err);
         let expected = "Main merged repo collected 1/2, second collected 1/2";
         if issue {
             let report: String =
@@ -1486,6 +1488,14 @@ argv = ["check","tests"]
                     r.get::<_, i64>(0)
                 })?,
                 6
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM supervisor_started_agents WHERE active=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
             );
             f.once("telegram")?;
             assert_eq!(f.messages()?.last().unwrap(), expected);
@@ -1542,7 +1552,8 @@ fn native_main_progress_counts_started_agents_once() -> Result<()> {
         let first: Value = serde_json::from_str(&fs::read_to_string(f.at("telegram-sent"))?)?;
         let first = first["text"].as_str().unwrap();
         assert!(first.contains("本轮已启动 Agent 1 个"));
-        assert!(first.contains("主 Session …00000008 · Agent 1 个（Main 1 · 顾问 0）"));
+        assert!(first
+            .contains("主 Session …00000008 · Agent 1 个\n  顾问 Sub Agent 已启动 0 · 执行中 0"));
         assert!(first.contains("项目子 Session 尚未启动 · Agent 0 个"));
         fs::write(f.at("spawn-agents"), "")?;
         show("查看工作树状态")?;
@@ -1550,8 +1561,9 @@ fn native_main_progress_counts_started_agents_once() -> Result<()> {
         assert_eq!(edited["message_id"], 707);
         let edited = edited["text"].as_str().unwrap();
         assert!(edited.contains("本轮已启动 Agent 3 个"));
-        assert!(edited.contains("主 Session …00000008 · Agent 3 个（Main 1 · 顾问 2）"));
-        assert!(edited.contains("顾问子 Session …00000101、…00000102（各 1 个 Agent）"));
+        assert!(edited
+            .contains("主 Session …00000008 · Agent 3 个\n  顾问 Sub Agent 已启动 2 · 执行中 1"));
+        assert!(edited.contains("…00000101、…00000102"));
         fs::write(f.at("finish"), "")?;
         worker.join().unwrap()
     })?;

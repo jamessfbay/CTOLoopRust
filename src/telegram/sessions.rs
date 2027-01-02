@@ -1,13 +1,13 @@
 //! Session selection is local to the authenticated chat, even while Codex is busy.
 use super::*;
 use rusqlite::Connection;
-use std::fmt::Write;
 
 struct Active {
     id: i64,
     issue: i64,
     elapsed: i64,
     stage: String,
+    progress: Option<i64>,
     thread: Option<String>,
     stopping: bool,
 }
@@ -23,15 +23,18 @@ fn label(issue: i64) -> String {
 fn running(db: &Connection, bot: i64, owner: i64) -> Result<Vec<Active>> {
     let mut query = db.prepare(
         "SELECT s.id,s.issue,max(0,unixepoch()-s.started),
-        COALESCE((SELECT p.stage FROM supervisor_progress p
-            LEFT JOIN supervisor_issue_progress i ON i.progress_id=p.id
-            WHERE p.bot=s.bot AND p.owner=s.owner AND p.final_notice IS NULL
-            AND (p.id=s.progress OR (i.issue=s.issue AND i.stage='agent:working'))
-            ORDER BY p.id DESC LIMIT 1),'启动 Codex'),
+        COALESCE(p.stage,'启动 Codex'),
         s.thread,s.stopping OR (s.issue!=0 AND NOT EXISTS(
             SELECT 1 FROM missions m JOIN mission_turns t ON t.mission=m.id
-            WHERE t.id=s.turn AND m.attempt=t.attempt AND m.state='running'))
-        FROM supervisor_live_sessions s WHERE s.bot=? AND s.owner=? ORDER BY s.issue",
+            WHERE t.id=s.turn AND m.attempt=t.attempt AND m.state='running')),p.id
+        FROM supervisor_live_sessions s
+        LEFT JOIN supervisor_progress p ON p.id=(
+            SELECT candidate.id FROM supervisor_progress candidate
+            LEFT JOIN supervisor_issue_progress i ON i.progress_id=candidate.id
+            WHERE candidate.bot=s.bot AND candidate.owner=s.owner AND candidate.final_notice IS NULL
+            AND (candidate.id=s.progress OR (i.issue=s.issue AND i.stage='agent:working'))
+            ORDER BY candidate.id DESC LIMIT 1)
+        WHERE s.bot=? AND s.owner=? ORDER BY s.issue",
     )?;
     let rows = query.query_map(params![bot, owner], |r| {
         Ok(Active {
@@ -41,6 +44,7 @@ fn running(db: &Connection, bot: i64, owner: i64) -> Result<Vec<Active>> {
             stage: r.get(3)?,
             thread: r.get(4)?,
             stopping: r.get(5)?,
+            progress: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -83,21 +87,35 @@ impl Bot<'_> {
         );
         for s in &sessions {
             let stage = if s.stopping { "停止中" } else { &s.stage };
+            let details = s
+                .progress
+                .filter(|_| name == "/sessions" && self.service.cfg.supervisor.native_codex);
             let tid = s
                 .thread
                 .as_deref()
+                .filter(|_| details.is_none())
                 .and_then(|v| v.get(v.len().saturating_sub(8)..))
                 .map(|suffix| format!(" · …{suffix}"))
                 .unwrap_or_default();
-            write!(
-                text,
+            let mut entry = format!(
                 "\n\nS{} · {} · {}分{:02}秒{tid}\n{}",
                 s.id,
                 label(s.issue),
                 s.elapsed / 60,
                 s.elapsed % 60,
                 clip(stage, 36)
-            )?;
+            );
+            if let Some(progress) = details {
+                super::progress::append_sessions(db, progress, s.thread.as_deref(), &mut entry)?;
+            }
+            // Keep each Main and its projects together across Telegram's message limit.
+            if name == "/sessions"
+                && text.encode_utf16().count() + entry.encode_utf16().count() > 3900
+            {
+                self.cancel_reply(db, owner, &text)?;
+                text.clear();
+            }
+            text.push_str(&entry);
         }
         let menu = name == "/close" && sessions.iter().any(|s| !s.stopping);
         if menu {

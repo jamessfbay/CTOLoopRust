@@ -99,13 +99,22 @@ pub(super) fn record_agent_start(
     };
     if db
         .execute(
-            "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread,role,repository)
-             SELECT id,?1,?2,?3 FROM supervisor_progress WHERE id=?4 AND final_notice IS NULL",
+            "INSERT OR IGNORE INTO supervisor_started_agents(progress_id,thread,role,repository,active)
+             SELECT id,?1,?2,?3,1 FROM supervisor_progress WHERE id=?4 AND final_notice IS NULL",
             params![thread, role, repository, progress_id],
         )
         .is_err()
     {
         eprintln!("Codex agent count update unavailable");
+    }
+}
+
+pub(super) fn set_agent_active(db: &Connection, progress: i64, thread: &str, active: bool) {
+    if db.execute(
+        "UPDATE supervisor_started_agents SET active=?1 WHERE progress_id=?2 AND thread=?3 AND active!=?1",
+        params![active, progress, thread],
+    ).is_err() {
+        eprintln!("Codex agent status update unavailable");
     }
 }
 

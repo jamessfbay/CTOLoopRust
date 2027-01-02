@@ -189,6 +189,11 @@ pub fn init(s: &Service) -> Result<()> {
              ALTER TABLE supervisor_started_agents ADD COLUMN repository TEXT;",
         )?;
     }
+    if !tx.column_exists(None, "supervisor_started_agents", "active")? {
+        tx.execute_batch(
+            "ALTER TABLE supervisor_started_agents ADD COLUMN active INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }

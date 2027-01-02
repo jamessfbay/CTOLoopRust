@@ -95,6 +95,98 @@ For the optional cross-project learning experiments, see the
 the offline replay, performance measurements, and the evidence required
 before an optimizer can be inherited.
 
+## Offline operations and hotel trials
+
+These development trials use LLM + RSI + HL. The LLM designs the search
+rules. The local tools inherit winners and rank edits using measured
+practice results. They run offline without a small language model, cached
+language model scores or on-demand inference.
+
+Run from this checkout with the existing PERFIT-Bench environment and
+pinned local archives. Operations uses the sibling BI ranker. Hotel trials
+use sibling NOX checks and Rust workers in `../LLM-KEE/target/release/`.
+For a clean checkout or after updating LLM-KEE, build the matching workers
+with the sibling's pinned Rust toolchain and cached Cargo dependencies.
+
+```sh
+(
+  cd ../LLM-KEE &&
+  cargo build --offline --locked --release \
+    --bin kee-residual --bin kee-stage-editor --bin kee-stage-growth \
+    --bin kee-confirm --bin kee-duel --bin kee-screen --bin kee-route
+)
+```
+
+Debug builds do not refresh these release binaries. The current screen
+worker accepts Fixed and Ridge. Route accepts an empty `readouts` array
+for compatibility and returns empty `demand`. The hotel contest verifies
+the selected fixed-index crossover with only `parent` and `seeds` in the
+duel context. It checks the incumbent, decision and veto with `kee-confirm`
+in the original stage order. No external ranking is required.
+
+Run the development trials from this checkout.
+
+```sh
+py=../PERFIT-Bench/.venv/bin/python
+"$py" -IB tools/operations_ab.py
+"$py" -IB tools/hotel_compare.py
+```
+
+* **Operations** runs only the original rank-sum arm A on bank, churn and
+  shoppers. Each of three rounds ranks six edits by hits and Brier loss,
+  compares the top two with the parent on later validation rows, then
+  inherits the winner. A retained parent widens the next menu. Each domain
+  uses 18 early fits, nine late fits and one final fit on unchanged training
+  rows. All three prediction vectors freeze before test grading.
+* **Hotel** compares frozen, fixed top one, fixed top two and fixed/stall
+  on both three-round panels. After the full first round, fixed/stall takes
+  a second challenger only if none strictly improves both early metrics
+  over the incumbent. Both properties lock selections before late feedback.
+  Grading waits for all 12 cases to freeze.
+* For additional hotel trials, use the same interpreter and `-IB` with
+  `tools/screen_trial.py` for Fixed and Ridge, `tools/route_trial.py` for
+  the combined comparison including Expand and LocalTie, or
+  `tools/hotel_growth.py` for fixed/stall and rank-based expansion.
+  Ridge uses only observed feedback from earlier rounds. Each command
+  starts from local booking data and needs no input directory.
+
+Each run prints a fresh directory under `target/` and a seal. Keep the
+seal separately. To verify a run, set `run` and `seal` to its printed values
+and repeat the same command with both flags. Operations replay uses
+
+```sh
+"$py" -IB tools/operations_ab.py --verify "$run" --expect-seal "$seal"
+```
+
+Replay checks inputs and recomputes receipts without writing to the run.
+Run the focused checks with
+
+```sh
+"$py" -IB tools/test_operations_ab.py -v Rules Isolation
+"$py" -IB tools/test_hotel_compare.py -v
+"$py" -IB tools/test_hotel_growth.py -v
+"$py" -IB tools/test_hotel_qwen4.py -v
+"$py" -IB tests/test_hotel_transfer.py -v
+"$py" -IB tests/test_stage_editor.py -v
+```
+
+For the optional receipt checks, pass the two verification flags to
+`test_hotel_compare.py` with a controls run or to `test_hotel_growth.py`
+with a growth run. Running `tools/test_operations_ab.py -v` without the
+class names also recomputes the original A results.
+
+Use `tools/test_hotel_compare.py` for current route and screen checks.
+`tests/test_route.py` and `tests/test_screen.py` still supply retired score
+arguments. The transfer unit tests cover chronology, masking and packing.
+The historical route, screen and transfer receipt checkers depend on
+retired inputs and cannot verify current runs. Use the matching current
+trial command and its external seal for replay.
+
+The [A/B study](docs/OPERATIONS_AB.md)
+and [hotel comparisons](docs/HOTEL_COMPARE.md) are archival. Their old
+seals apply only to those experiments. All panels have been used for
+development and carry zero independent acceptance credit.
+
 ## Connect a repository
 
 Live operation uses GitHub CLI (`gh`), Codex CLI and the target project's build tools. Issue images use `curl`. Run the worker under a dedicated OS account on a host suitable for executing the target's build and test commands.

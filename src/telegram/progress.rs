@@ -13,7 +13,31 @@ struct Status {
 #[derive(Default)]
 struct ProjectAgents {
     coordinator: Option<String>,
-    workers: Vec<String>,
+    workers: SubAgents,
+}
+
+#[derive(Default)]
+struct SubAgents {
+    ids: Vec<String>,
+    active: usize,
+}
+
+impl SubAgents {
+    fn push(&mut self, thread: String, active: bool) {
+        self.ids.push(thread);
+        self.active += usize::from(active);
+    }
+
+    fn append(&self, text: &mut String, role: &str) {
+        text.push_str(&format!(
+            "\n  {role} Sub Agent 已启动 {} · 执行中 {}",
+            self.ids.len(),
+            self.active
+        ));
+        if !self.ids.is_empty() {
+            text.push_str(&format!("\n  {}", session_ids(&self.ids)));
+        }
+    }
 }
 
 fn session_id(thread: &str) -> String {
@@ -37,17 +61,17 @@ fn session_ids(threads: &[String]) -> String {
     ids
 }
 
-fn append_sessions(
+pub(super) fn append_sessions(
     db: &Connection,
     progress: i64,
     main: Option<&str>,
     text: &mut String,
 ) -> rusqlite::Result<()> {
     let mut statement = db.prepare(
-        "SELECT thread,role,repository FROM supervisor_started_agents WHERE progress_id=? ORDER BY thread",
+        "SELECT thread,role,repository,active FROM supervisor_started_agents WHERE progress_id=? ORDER BY thread",
     )?;
     let mut rows = statement.query([progress])?;
-    let mut advisors = Vec::new();
+    let mut advisors = SubAgents::default();
     let mut projects = BTreeMap::<String, ProjectAgents>::new();
     let mut children = 0;
     let mut unknown = 0;
@@ -55,28 +79,32 @@ fn append_sessions(
         let thread: String = row.get(0)?;
         let role: String = row.get(1)?;
         let repository: Option<String> = row.get(2)?;
+        let active = row.get(3)?;
         children += 1;
         match (role.as_str(), repository) {
-            ("advisor", _) => advisors.push(thread),
+            ("advisor", _) => advisors.push(thread, active),
             ("project", Some(repo)) => projects.entry(repo).or_default().coordinator = Some(thread),
-            ("worker", Some(repo)) => projects.entry(repo).or_default().workers.push(thread),
+            ("worker", Some(repo)) => projects
+                .entry(repo)
+                .or_default()
+                .workers
+                .push(thread, active),
             _ => unknown += 1,
         }
     }
 
     let main_id = main.map_or_else(|| "启动中".to_owned(), session_id);
+    let subagents = advisors.ids.len()
+        + projects
+            .values()
+            .map(|p| p.workers.ids.len())
+            .sum::<usize>();
     text.push_str(&format!(
-        "\n本轮已启动 Agent {} 个\n主 Session {main_id} · Agent {} 个（Main 1 · 顾问 {}）",
+        "\n本轮已启动 Agent {} 个 · 其中 Sub Agent {subagents} 个\n主 Session {main_id} · Agent {} 个",
         1 + children,
-        1 + advisors.len(),
-        advisors.len()
+        1 + advisors.ids.len()
     ));
-    if !advisors.is_empty() {
-        text.push_str(&format!(
-            "\n  顾问子 Session {}（各 1 个 Agent）",
-            session_ids(&advisors)
-        ));
-    }
+    advisors.append(text, "顾问");
     if projects.is_empty() {
         text.push_str("\n项目子 Session 尚未启动 · Agent 0 个");
     }
@@ -87,17 +115,11 @@ fn append_sessions(
             .coordinator
             .as_deref()
             .map_or_else(|| "ID 暂不可用".to_owned(), session_id);
-        let workers = project.workers.len();
         text.push_str(&format!(
-            "\n项目子 Session {label} {project_id} · Agent {} 个（项目 {coordinator} · Worker {workers}）",
-            coordinator + workers
+            "\n项目子 Session {label} {project_id} · Agent {} 个",
+            coordinator + project.workers.ids.len()
         ));
-        if workers > 0 {
-            text.push_str(&format!(
-                "\n  Worker 子 Session {}（各 1 个 Agent）",
-                session_ids(&project.workers)
-            ));
-        }
+        project.workers.append(text, "Worker");
     }
     if unknown > 0 {
         text.push_str(&format!("\n未分类子 Agent {unknown} 个"));
